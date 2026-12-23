@@ -144,7 +144,7 @@ module exec_21pipe_engine
                     alu_wb_o[p].exc     = tk && (tgt[1:0] != 2'b00);
                     alu_wb_o[p].tval    = tgt;
                 end
-                C_LOAD, C_STORE: begin
+                C_LOAD, C_STORE, C_AMO: begin
                     alu_wb_o[p].result = a + u.imm;
                     alu_wb_o[p].data   = b;
                 end

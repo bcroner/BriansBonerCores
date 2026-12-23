@@ -8,6 +8,11 @@
 // at imem_addr_o are present; imem_count_i (1..DECODE_WIDTH) how many of them
 // (a bundle ends where the cache line ends). Not ready: the stage fetches
 // nothing this cycle and keeps its pc.
+//
+// Virtual memory: imem_fault_i with imem_ready_i says the translation of
+// imem_addr_o faulted. The stage then hands rename a single slot marked
+// fb_fault_o (it becomes an instruction-page-fault uop) and fetches nothing
+// more until the next flush.
 module fetch_10wide
     import riscv_mclass_pkg::*;
 (
@@ -23,6 +28,7 @@ module fetch_10wide
     input  logic [31:0]             imem_rdata_i    [DECODE_WIDTH],
     input  logic                    imem_ready_i,
     input  logic [$clog2(DECODE_WIDTH+1)-1:0] imem_count_i,
+    input  logic                    imem_fault_i,
 
     // Branch predictor
     output logic [XLEN-1:0]         bp_pc_o,
@@ -35,8 +41,10 @@ module fetch_10wide
     output logic [XLEN-1:0]         fb_pc_o         [DECODE_WIDTH],
     output logic [31:0]             fb_inst_o       [DECODE_WIDTH],
     output logic [DECODE_WIDTH-1:0] fb_pred_taken_o,
-    output logic [XLEN-1:0]         fb_pred_npc_o   [DECODE_WIDTH]
+    output logic [XLEN-1:0]         fb_pred_npc_o   [DECODE_WIDTH],
+    output logic                    fb_fault_o
 );
+    logic hold;     // a fault was handed on: wait for the flush
 
     localparam int unsigned RAS_DEPTH = 8;
 
@@ -128,7 +136,7 @@ module fetch_10wide
 
     logic load;
     assign load            = !(|fb_valid_o) || accept_i;
-    assign bp_spec_valid_o = load && !flush_i && imem_ready_i && ctl_is_branch;
+    assign bp_spec_valid_o = load && !flush_i && imem_ready_i && !imem_fault_i && !hold && ctl_is_branch;
     assign bp_spec_taken_o = bp_taken_i;
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -137,6 +145,8 @@ module fetch_10wide
             ras_sp          <= '0;
             fb_valid_o      <= '0;
             fb_pred_taken_o <= '0;
+            fb_fault_o      <= 1'b0;
+            hold            <= 1'b0;
             for (int i = 0; i < RAS_DEPTH; i++) ras[i] <= '0;
             for (int i = 0; i < DECODE_WIDTH; i++) begin
                 fb_pc_o[i]       <= '0;
@@ -146,10 +156,22 @@ module fetch_10wide
         end else if (flush_i) begin
             pc         <= redirect_pc_i;
             fb_valid_o <= '0;
-        end else if (load && !imem_ready_i) begin
+            fb_fault_o <= 1'b0;
+            hold       <= 1'b0;
+        end else if (load && (!imem_ready_i || hold)) begin
             fb_valid_o <= '0;                // instruction cache miss: an empty bundle
+            fb_fault_o <= 1'b0;
+        end else if (load && imem_fault_i) begin
+            fb_valid_o      <= {{(DECODE_WIDTH-1){1'b0}}, 1'b1};
+            fb_fault_o      <= 1'b1;
+            fb_pred_taken_o <= '0;
+            fb_pc_o[0]      <= pc;
+            fb_inst_o[0]    <= 32'h0000_0013;
+            fb_pred_npc_o[0] <= pc + 64'd4;
+            hold            <= 1'b1;
         end else if (load) begin
             logic [2:0] sp;
+            fb_fault_o      <= 1'b0;
             pc              <= next_pc;
             fb_valid_o      <= b_valid;
             fb_pred_taken_o <= b_taken;

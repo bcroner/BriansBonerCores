@@ -19,6 +19,7 @@ module l1i_cache
     input  logic                    rst_n,
 
     input  logic [XLEN-1:0]         fetch_addr_i,
+    input  logic                    fetch_en_i,      // fetch_addr_i is a valid physical address
     output logic [31:0]             rdata_o  [DECODE_WIDTH],
     output logic                    ready_o,
     output logic [$clog2(DECODE_WIDTH+1)-1:0] count_o,
@@ -59,7 +60,7 @@ module l1i_cache
     logic        pend, poison;
     logic [63:0] p_addr;
     wire  [63:0] miss_addr = {fetch_addr_i[63:6], 6'd0};
-    assign bus_req_o  = pend || !hit;
+    assign bus_req_o  = pend || (fetch_en_i && !hit);
     assign bus_addr_o = pend ? p_addr : miss_addr;
     logic touch;
     always_comb begin

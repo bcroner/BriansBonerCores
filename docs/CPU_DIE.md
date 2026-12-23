@@ -86,30 +86,25 @@ Parameters: `NUM_CORES` (power of 2, at most 256), `NCH`, `L3_SETS`,
 | `coh_test`, memory latency 1, 20, 100, 400 cycles | 8 harts, 2 lanes | 0 errors |
 | `coh_test`, one store lane | 8 harts, 1 lane | 0 errors |
 | `coh_test` with the snoop disconnected | mutation check | hangs and fails, as it should |
-| riscv-tests rv64ui/um/mi | 8 harts | 82 / 82 |
+| riscv-tests rv64ui/um/ua/mi/si, and rv64ui/um/ua under virtual memory | 8 harts | 194 / 194 |
+| `amo_test` | 8 harts | AMOADD, LR/SC lock, AMOSWAP lock, .W on both words, AMOOR/MAX/MINU: all exact |
+| `priv_test` | hart 0 | PLIC M and S contexts, delegation, Sv39, Svade faults (see `docs/CORE.md`) |
 
 The simulated die uses a 64 KiB L3 so that evictions and refills happen all
 the time.
 
 ## What stands between this die and a Threadripper-class part
 
-The die is organized for 256 cores, but the core and its caches are still
-BriansChip's. In order of what they block:
+The cores now have atomics, supervisor and user modes, Sv39 and a PLIC
+(`docs/CORE.md`), the ISA Linux needs. Booting it takes firmware (OpenSBI), a
+device tree and a UART that receives. What is left for performance, in order:
 
-1. **Atomics (the A extension).** The cores have no LR/SC or AMOs; the tests
-   here synchronize with plain loads and stores. SMP Linux needs atomics.
-2. **Supervisor mode and an MMU (Sv39/Sv48 with TLBs)**, and a PLIC for
-   device interrupts. Without them the die runs bare-metal programs, not
-   Linux.
-3. **Non-blocking caches and a private L2.** Each core has one memory
+1. **Non-blocking caches and a private L2.** Each core has one memory
    transaction in flight and an 8 KB L1D, so it waits out every miss. A
    competitive core keeps many misses in flight (MSHRs) and has ~1 MB of
    private L2.
-4. **Directory coherence.** With write-back L2s the store broadcast gives way
+2. **Directory coherence.** With write-back L2s the store broadcast gives way
    to a directory at each L3 slice (MESI), which also removes the limit of
    `SNOOP_K` stores per cycle die-wide.
-5. **Floating point and vectors (F, D, V).** Workstation workloads are
+3. **Floating point and vectors (F, D, V).** Workstation workloads are
    largely floating point.
-
-Items 1 and 2 are what boots Linux on the package; 3–5 are what makes it
-fast.

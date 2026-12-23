@@ -50,7 +50,7 @@ chip, and BFS over them runs at L3 latency instead of HBM latency.
 ## Blocks
 
 ### CPU cluster
-Four BriansRISCV cores (RV64IM + Zicsr/Zifencei, out of order) with their own
+Four BriansRISCV cores (RV64IM + Zicsr/Zifencei with M/S/U modes and Sv39, out of order; no atomics on this die) with their own
 L1I and L1D, unchanged from BriansChip. They boot from the ROM at 0x1000, run
 the OS-side code and drive the engines through memory-mapped registers.
 

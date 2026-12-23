@@ -5,7 +5,9 @@
 // until its transaction completes). Every write the port completes is
 // broadcast to all tiles as a store snoop (write-update in the L1Ds,
 // invalidate in the L1Is), which keeps the write-through L1Ds coherent. Lines
-// written by other bus masters (DMA) arrive as line invalidations.
+// written by other bus masters (DMA) arrive as line invalidations. The
+// cluster port has no atomics, so its cores are built without the A
+// extension (EXT_A = 0).
 module cpu_cluster
     import riscv_mclass_pkg::*;
 #(
@@ -32,6 +34,8 @@ module cpu_cluster
     input  logic [NUM_CORES-1:0]    irq_msip_i,
     input  logic [NUM_CORES-1:0]    irq_mtip_i,
     input  logic [NUM_CORES-1:0]    irq_meip_i,
+    input  logic [NUM_CORES-1:0]    irq_seip_i,
+    input  logic [63:0]             mtime_i,
     // Telemetry
     output logic [NUM_CORES-1:0]    core_stall_o,
     output logic [DECODE_WIDTH-1:0] commit_valid_o [NUM_CORES],
@@ -44,6 +48,8 @@ module cpu_cluster
     logic [63:0]          t_wdata [NUM_CORES];
     logic [7:0]           t_wmask [NUM_CORES];
     logic                 snoop_valid;
+    logic [NUM_CORES-1:0] t_atom;            // always 0: EXT_A = 0
+    logic [4:0]           t_amo   [NUM_CORES];
 
     genvar c;
     generate
@@ -51,7 +57,8 @@ module cpu_cluster
             riscv_soc_tile #(
                 .CORE_HART_ID(8'(c)),
                 .RAM_BASE    (RAM_BASE),
-                .RAM_BYTES   (RAM_BYTES)
+                .RAM_BYTES   (RAM_BYTES),
+                .EXT_A       (1'b0)
             ) u_tile (
                 .clk           (clk),
                 .rst_n         (rst_n),
@@ -61,6 +68,8 @@ module cpu_cluster
                 .bus_addr_o    (t_addr[c]),
                 .bus_wdata_o   (t_wdata[c]),
                 .bus_wmask_o   (t_wmask[c]),
+                .bus_atom_o    (t_atom[c]),
+                .bus_amo_o     (t_amo[c]),
                 .bus_gnt_i     (t_gnt[c]),
                 .bus_rdata_i   (rdata_i),
                 .bus_rline_i   (rline_i),
@@ -73,6 +82,8 @@ module cpu_cluster
                 .irq_msip_i    (irq_msip_i[c]),
                 .irq_mtip_i    (irq_mtip_i[c]),
                 .irq_meip_i    (irq_meip_i[c]),
+                .irq_seip_i    (irq_seip_i[c]),
+                .mtime_i       (mtime_i),
                 .core_stall_o  (core_stall_o[c]),
                 .commit_valid_o(commit_valid_o[c]),
                 .minstret_o    (minstret_o[c])
@@ -120,4 +131,5 @@ module cpu_cluster
             owner <= g;
         end
     end
+    wire unused_ok = &{1'b0, t_atom, t_amo[0]};
 endmodule : cpu_cluster

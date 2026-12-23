@@ -1,8 +1,10 @@
-// One HBM pseudo-channel's request queue (first in, first out).
+// One HBM pseudo-channel's request queue (first in, first out). XW extra
+// bits ride with each request (the CPU die: the atomic operation).
 module hbm_queue #(
     parameter int unsigned QD  = 8,
     parameter int unsigned CAW = 32,
-    parameter int unsigned TW  = 4
+    parameter int unsigned TW  = 4,
+    parameter int unsigned XW  = 1
 )(
     input  logic           clk,
     input  logic           rst_n,
@@ -13,13 +15,15 @@ module hbm_queue #(
     input  logic [511:0]   in_data,
     input  logic [63:0]    in_mask,
     input  logic [TW-1:0]  in_tag,
+    input  logic [XW-1:0]  in_x,
     output logic           valid,
     input  logic           ready,
     output logic           out_we,
     output logic [CAW-1:0] out_addr,
     output logic [511:0]   out_data,
     output logic [63:0]    out_mask,
-    output logic [TW-1:0]  out_tag
+    output logic [TW-1:0]  out_tag,
+    output logic [XW-1:0]  out_x
 );
     localparam int unsigned QB = $clog2(QD);
     logic [QD-1:0]          we;
@@ -27,6 +31,7 @@ module hbm_queue #(
     logic [QD-1:0][511:0]   data;
     logic [QD-1:0][63:0]    mask;
     logic [QD-1:0][TW-1:0]  tag;
+    logic [QD-1:0][XW-1:0]  xb;
     logic [QB:0]            cnt;
     logic [QB-1:0]          head, tail;
     wire                    pop = valid && ready;
@@ -38,6 +43,7 @@ module hbm_queue #(
     assign out_data = data[head];
     assign out_mask = mask[head];
     assign out_tag  = tag[head];
+    assign out_x    = xb[head];
 
     always_ff @(posedge clk) begin
         if (push) begin
@@ -46,6 +52,7 @@ module hbm_queue #(
             data[tail] <= in_data;
             mask[tail] <= in_mask;
             tag[tail]  <= in_tag;
+            xb[tail]   <= in_x;
         end
     end
     always_ff @(posedge clk or negedge rst_n) begin

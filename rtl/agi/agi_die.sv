@@ -1,6 +1,6 @@
 // BriansAGIOptimizer die: the AGI chip of a BriansBonerCores package.
 //
-//   CPU      NUM_CORES BriansRISCV cores (10-wide out-of-order RV64IM), each
+//   CPU      NUM_CORES BriansRISCV cores (10-wide out-of-order RV64IM, M/S/U, Sv39), each
 //            with a 32 KB L1I and an 8 KB L1D (cpu_cluster.sv)
 //   RZN      the RZNAI_AGI integer neural network: forward, reinforce, decay
 //            (rzn_engine.sv), RZN_LANES lines in flight
@@ -74,7 +74,8 @@ module agi_die
     logic                inval_valid;
     logic [63:0]         inval_addr;
 
-    logic [NUM_CORES-1:0] msip, mtip, meip;
+    logic [NUM_CORES-1:0] msip, mtip, meip, p_meip, p_seip;
+    logic [63:0]          mtime;
     logic [DECODE_WIDTH-1:0] commit_valid [NUM_CORES];
     cpu_cluster #(.NUM_CORES(NUM_CORES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_cpu (
         .clk(clk), .rst_n(rst_sync_n),
@@ -82,7 +83,8 @@ module agi_die
         .wdata_o(m_wdata[0]), .wmask_o(m_wmask[0]),
         .gnt_i(m_gnt[0]), .rdata_i(m_rdata[0]), .rline_i(m_rline[0]),
         .inval_valid_i(inval_valid), .inval_addr_i(inval_addr),
-        .irq_msip_i(msip), .irq_mtip_i(mtip), .irq_meip_i(meip),
+        .irq_msip_i(msip), .irq_mtip_i(mtip), .irq_meip_i(meip | p_meip), .irq_seip_i(p_seip),
+        .mtime_i(mtime),
         .core_stall_o(core_stall), .commit_valid_o(commit_valid), .minstret_o(minstret)
     );
     assign m_wline[0] = '0;
@@ -130,7 +132,7 @@ module agi_die
             l3_slice #(.SETS(L3_SETS), .WAYS(L3_WAYS), .CAW(CAW), .TW(TW)) u_l3 (
                 .clk(clk), .rst_n(rst_sync_n),
                 .in_valid(f_valid[c]), .in_ready(f_ready[c]), .in_we(f_we[c]), .in_addr(f_addr[c]),
-                .in_wdata(f_wdata[c]), .in_wmask(f_wmask[c]), .in_tag(f_tag[c]),
+                .in_wdata(f_wdata[c]), .in_wmask(f_wmask[c]), .in_tag(f_tag[c]), .in_amo(6'd0),
                 .out_rsp_valid(f_rsp_valid[c]), .out_rsp_tag(f_rsp_tag[c]), .out_rsp_rdata(f_rsp_rdata[c]),
                 .hbm_valid(hbm_req_valid[c]), .hbm_ready(hbm_req_ready[c]), .hbm_we(hbm_req_we[c]),
                 .hbm_addr(hbm_req_addr[c]), .hbm_wdata(hbm_req_wdata[c]), .hbm_wmask(hbm_req_wmask[c]),
@@ -152,7 +154,8 @@ module agi_die
         .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline),
         .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
         .gm_ack(gm_ack), .gm_rdata(gm_rdata),
-        .irq_msip(msip), .irq_mtip(mtip),
+        .irq_msip(msip), .irq_mtip(mtip), .irq_meip(p_meip), .irq_seip(p_seip),
+        .ext_irq_i(32'd0), .mtime_o(mtime),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
         .exit_valid(exit_valid), .exit_code(exit_code)
     );

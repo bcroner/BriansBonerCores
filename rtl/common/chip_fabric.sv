@@ -86,6 +86,8 @@ module chip_fabric #(
     logic [63:0]   a_mask;
     logic [TW-1:0] a_tag;
 
+    logic [NCH-1:0] q_x;      // no atomics on this fabric
+    wire unused_qx = &{1'b0, q_x};
     genvar gc;
     generate
         for (gc = 0; gc < NCH; gc++) begin : gen_q
@@ -95,7 +97,7 @@ module chip_fabric #(
                 .in_we(a_we), .in_addr(a_caddr), .in_data(a_data), .in_mask(a_mask), .in_tag(a_tag),
                 .valid(hbm_req_valid[gc]), .ready(hbm_req_ready[gc]), .out_we(hbm_req_we[gc]),
                 .out_addr(hbm_req_addr[gc]), .out_data(hbm_req_wdata[gc]), .out_mask(hbm_req_wmask[gc]),
-                .out_tag(hbm_req_tag[gc])
+                .out_tag(hbm_req_tag[gc]), .in_x(1'b0), .out_x(q_x[gc])
             );
         end
     endgenerate

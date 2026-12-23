@@ -1,10 +1,11 @@
 // BriansRISCV M-Class core: shared parameters and types.
 //
-// The core is a superscalar out-of-order RV64IM + Zicsr + Zifencei machine-mode
-// core: register renaming onto a physical register file, a reorder buffer with
-// precise traps, an issue queue with busy-table wakeup, NUM_ALU single-cycle
-// integer/branch/address pipes and one multiply/divide unit. Loads, stores and
-// CSR accesses are performed in order at retirement.
+// The core is a superscalar out-of-order RV64IMA + Zicsr + Zifencei core with
+// machine, supervisor and user modes and Sv39 virtual memory: register
+// renaming onto a physical register file, a reorder buffer with precise traps,
+// an issue queue with busy-table wakeup, NUM_ALU single-cycle
+// integer/branch/address pipes and one multiply/divide unit. Loads, stores,
+// atomics and CSR accesses are performed in order at retirement.
 //
 // Every size below can be overridden at build time for testing, e.g.
 //   +define+BRV_WIDTH=2 +define+BRV_ROB=16  (Verilator command line)
@@ -48,23 +49,26 @@ package riscv_mclass_pkg;
 `endif
 
     // Uop classes. Classes from C_LOAD upward retire alone at the ROB head.
-    typedef enum logic [3:0] {
-        C_ALU     = 4'd0,
-        C_BRANCH  = 4'd1,
-        C_JAL     = 4'd2,
-        C_JALR    = 4'd3,
-        C_MUL     = 4'd4,
-        C_DIV     = 4'd5,
-        C_LOAD    = 4'd6,
-        C_STORE   = 4'd7,
-        C_CSR     = 4'd8,
-        C_ECALL   = 4'd9,
-        C_EBREAK  = 4'd10,
-        C_MRET    = 4'd11,
-        C_FENCE   = 4'd12,
-        C_FENCEI  = 4'd13,
-        C_WFI     = 4'd14,
-        C_ILLEGAL = 4'd15
+    typedef enum logic [4:0] {
+        C_ALU     = 5'd0,
+        C_BRANCH  = 5'd1,
+        C_JAL     = 5'd2,
+        C_JALR    = 5'd3,
+        C_MUL     = 5'd4,
+        C_DIV     = 5'd5,
+        C_LOAD    = 5'd6,
+        C_STORE   = 5'd7,
+        C_CSR     = 5'd8,
+        C_ECALL   = 5'd9,
+        C_EBREAK  = 5'd10,
+        C_MRET    = 5'd11,
+        C_FENCE   = 5'd12,
+        C_FENCEI  = 5'd13,
+        C_WFI     = 5'd14,
+        C_ILLEGAL = 5'd15,
+        C_AMO     = 5'd16,  // LR, SC and AMOs
+        C_SRET    = 5'd17,
+        C_SFENCE  = 5'd18   // SFENCE.VMA
     } uop_class_e;
 
     typedef enum logic [3:0] {
@@ -102,6 +106,8 @@ package riscv_mclass_pkg;
         logic [XLEN-1:0]    imm;
         logic               pred_taken;
         logic [XLEN-1:0]    pred_npc;   // predicted next pc (control uops)
+        logic               fault;      // fetch faulted at pc (class C_ILLEGAL)
+        logic [3:0]         fcause;     // its exception cause (12: instruction page fault)
     } decoded_uop_t;
 
     // Result of one ALU pipe, written back in the cycle it issues.

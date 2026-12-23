@@ -1,11 +1,14 @@
-// BriansRISCV M-Class core: superscalar out-of-order RV64IM + Zicsr + Zifencei.
+// BriansRISCV M-Class core: superscalar out-of-order RV64IMA + Zicsr +
+// Zifencei with M, S and U modes (the MMU is in the tile).
 //
 //   fetch (TAGE + RAS) -> fetch buffer -> decode + rename + dispatch
 //     -> issue queue -> NUM_ALU ALU pipes / multiply-divide unit
-//     -> reorder buffer -> in-order retirement (loads, stores, CSRs, traps)
+//     -> reorder buffer -> in-order retirement (loads, stores, atomics, CSRs, traps)
 module riscv_mclass_top
     import riscv_mclass_pkg::*;
-(
+#(
+    parameter bit EXT_A = 1'b1
+)(
     input  logic                    clk,
     input  logic                    rst_n,
     input  logic [XLEN-1:0]         hart_id_i,
@@ -15,19 +18,34 @@ module riscv_mclass_top
     input  logic [31:0]             imem_rdata_i   [DECODE_WIDTH],
     input  logic                    imem_ready_i,
     input  logic [$clog2(DECODE_WIDTH+1)-1:0] imem_count_i,
+    input  logic                    imem_fault_i,
 
-    // Data port (to the L1 data cache)
+    // Data port (virtual addresses; to the MMU and L1 data cache)
     output logic                    dreq_o,
     output logic                    dwe_o,
+    output logic                    damo_o,
+    output logic [4:0]              damo_op_o,
     output logic [XLEN-1:0]         daddr_o,
     output logic [1:0]              dsize_o,
     output logic [XLEN-1:0]         dwdata_o,
     input  logic                    dready_i,
     input  logic [XLEN-1:0]         drdata_i,
+    input  logic                    dfault_i,
+
+    // Translation control
+    output logic [1:0]              priv_o,
+    output logic [1:0]              dpriv_o,
+    output logic [63:0]             satp_o,
+    output logic                    sum_o,
+    output logic                    mxr_o,
+    output logic                    sfence_o,
+    output logic                    flush_o,
 
     input  logic                    irq_msip_i,
     input  logic                    irq_mtip_i,
     input  logic                    irq_meip_i,
+    input  logic                    irq_seip_i,
+    input  logic [63:0]             mtime_i,
 
     // Telemetry
     output logic                    core_stall_o,    // fetch buffer full but not accepted
@@ -48,6 +66,7 @@ module riscv_mclass_top
     logic [XLEN-1:0]         fb_pc [DECODE_WIDTH];
     logic [31:0]             fb_inst [DECODE_WIDTH];
     logic [XLEN-1:0]         fb_pred_npc [DECODE_WIDTH];
+    logic                    fb_fault;
     logic [XLEN-1:0]         bp_pc;
     logic                    bp_taken, bp_spec_valid, bp_spec_taken;
 
@@ -105,6 +124,7 @@ module riscv_mclass_top
     assign commit_valid_o = cm_valid;
     assign branch_flush_o = flush;
     assign recover_pc_o   = redirect_pc;
+    assign flush_o        = flush;
 
     fetch_10wide u_fetch (
         .clk            (clk),
@@ -116,6 +136,7 @@ module riscv_mclass_top
         .imem_rdata_i   (imem_rdata_i),
         .imem_ready_i   (imem_ready_i),
         .imem_count_i   (imem_count_i),
+        .imem_fault_i   (imem_fault_i),
         .bp_pc_o        (bp_pc),
         .bp_taken_i     (bp_taken),
         .bp_spec_valid_o(bp_spec_valid),
@@ -124,7 +145,8 @@ module riscv_mclass_top
         .fb_pc_o        (fb_pc),
         .fb_inst_o      (fb_inst),
         .fb_pred_taken_o(fb_pred_taken),
-        .fb_pred_npc_o  (fb_pred_npc)
+        .fb_pred_npc_o  (fb_pred_npc),
+        .fb_fault_o     (fb_fault)
     );
 
     tage_predictor u_tage (
@@ -140,8 +162,9 @@ module riscv_mclass_top
         .flush_i    (flush)
     );
 
-    decode_10wide u_decode (
+    decode_10wide #(.EXT_A(EXT_A)) u_decode (
         .fetch_valid_i  (fb_valid),
+        .fetch_fault_i  (fb_fault),
         .fetch_pc_i     (fb_pc),
         .fetch_inst_i   (fb_inst),
         .fetch_pred_tk_i(fb_pred_taken),
@@ -258,7 +281,7 @@ module riscv_mclass_top
         .mdu_wb_data_o (mdu_wb_data)
     );
 
-    rob_640 u_rob (
+    rob_640 #(.EXT_A(EXT_A)) u_rob (
         .clk           (clk),
         .rst_n         (rst_n),
         .hart_id_i     (hart_id_i),
@@ -287,14 +310,25 @@ module riscv_mclass_top
         .redirect_pc_o (redirect_pc),
         .dreq_o        (dreq_o),
         .dwe_o         (dwe_o),
+        .damo_o        (damo_o),
+        .damo_op_o     (damo_op_o),
         .daddr_o       (daddr_o),
         .dsize_o       (dsize_o),
         .dwdata_o      (dwdata_o),
         .dready_i      (dready_i),
         .drdata_i      (drdata_i),
+        .dfault_i      (dfault_i),
+        .priv_o        (priv_o),
+        .dpriv_o       (dpriv_o),
+        .satp_o        (satp_o),
+        .sum_o         (sum_o),
+        .mxr_o         (mxr_o),
+        .sfence_o      (sfence_o),
         .irq_msip_i    (irq_msip_i),
         .irq_mtip_i    (irq_mtip_i),
         .irq_meip_i    (irq_meip_i),
+        .irq_seip_i    (irq_seip_i),
+        .mtime_i       (mtime_i),
         .minstret_o    (minstret_o)
     );
 

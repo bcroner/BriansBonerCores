@@ -1,10 +1,14 @@
-// Parallel RV64IM + Zicsr + Zifencei decoder with LUI+ADDI macro-op fusion.
-// Purely combinational: the rename stage decodes the fetch buffer in the
-// same cycle it renames it.
+// Parallel RV64IMA + Zicsr + Zifencei (+ SRET, SFENCE.VMA) decoder with
+// LUI+ADDI macro-op fusion. Purely combinational: the rename stage decodes the
+// fetch buffer in the same cycle it renames it. EXT_A = 0 makes the A
+// extension illegal (for cores whose bus has no atomics).
 module decode_10wide
     import riscv_mclass_pkg::*;
-(
+#(
+    parameter bit EXT_A = 1'b1
+)(
     input  logic [DECODE_WIDTH-1:0] fetch_valid_i,
+    input  logic                    fetch_fault_i,   // slot 0 is a fetch fault (instruction page fault)
     input  logic [XLEN-1:0]         fetch_pc_i      [DECODE_WIDTH],
     input  logic [31:0]             fetch_inst_i    [DECODE_WIDTH],
     input  logic [DECODE_WIDTH-1:0] fetch_pred_tk_i,
@@ -67,6 +71,17 @@ module decode_10wide
                 u.uses_rs1 = 1'b1;
                 u.imm      = {{52{inst[31]}}, inst[31:20]};
                 ill        = (f3 == 3'b111);
+            end
+            7'b0101111: begin  // AMO: LR, SC, AMO*.W / .D
+                u.cls      = C_AMO;
+                u.uses_rd  = 1'b1;
+                u.uses_rs1 = 1'b1;
+                u.uses_rs2 = (inst[31:27] != 5'b00010);
+                u.imm      = '0;
+                ill        = !EXT_A || !(f3 inside {3'b010, 3'b011}) ||
+                             !(inst[31:27] inside {5'b00010, 5'b00011, 5'b00001, 5'b00000, 5'b00100,
+                                                   5'b01100, 5'b01000, 5'b10000, 5'b10100, 5'b11000, 5'b11100}) ||
+                             (inst[31:27] == 5'b00010 && inst[24:20] != 5'd0);
             end
             7'b0100011: begin  // stores
                 u.cls      = C_STORE;
@@ -144,8 +159,11 @@ module decode_10wide
                         32'h0000_0073: u.cls = C_ECALL;
                         32'h0010_0073: u.cls = C_EBREAK;
                         32'h3020_0073: u.cls = C_MRET;
+                        32'h1020_0073: u.cls = C_SRET;
                         32'h1050_0073: u.cls = C_WFI;
-                        default:       ill = 1'b1;
+                        default:
+                            if (f7 == 7'b0001001 && inst[11:7] == 5'd0) u.cls = C_SFENCE;
+                            else ill = 1'b1;
                     endcase
                 end else if (f3 == 3'b100) begin
                     ill = 1'b1;
@@ -173,6 +191,15 @@ module decode_10wide
         for (int i = 0; i < DECODE_WIDTH; i++) begin
             uops_o[i]            = decode_one(fetch_pc_i[i], fetch_inst_i[i]);
             uops_o[i].valid      = fetch_valid_i[i];
+            if (i == 0 && fetch_fault_i) begin
+                uops_o[i]          = '0;
+                uops_o[i].valid    = fetch_valid_i[i];
+                uops_o[i].pc       = fetch_pc_i[i];
+                uops_o[i].cls      = C_ILLEGAL;
+                uops_o[i].pred_npc = fetch_pc_i[i] + 64'd4;
+                uops_o[i].fault    = 1'b1;
+                uops_o[i].fcause   = 4'd12;
+            end
             uops_o[i].pred_taken = fetch_pred_tk_i[i];
             if (uops_o[i].cls inside {C_BRANCH, C_JAL, C_JALR})
                 uops_o[i].pred_npc = fetch_pred_tg_i[i];
@@ -180,7 +207,7 @@ module decode_10wide
 
         // Macro-op fusion: LUI rd, hi ; ADDI rd, rd, lo  ->  one uop rd = hi + lo
         for (int i = 0; i < DECODE_WIDTH - 1; i++) begin
-            if (uops_o[i].valid && uops_o[i+1].valid && !uops_o[i].fused &&
+            if (uops_o[i].valid && uops_o[i+1].valid && !uops_o[i].fused && !uops_o[i].fault &&
                 uops_o[i].inst[6:0] == 7'b0110111 && uops_o[i].uses_rd &&
                 uops_o[i+1].inst[6:0] == 7'b0010011 && uops_o[i+1].funct3 == 3'b000 &&
                 uops_o[i+1].rd == uops_o[i].rd && uops_o[i+1].rs1 == uops_o[i].rd) begin

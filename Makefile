@@ -19,11 +19,11 @@
 CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
        rtl/cpu/rename_10wide.sv rtl/cpu/issue_queue.sv rtl/cpu/phys_regfile.sv rtl/cpu/exec_21pipe_engine.sv \
        rtl/cpu/rob_640.sv rtl/cpu/riscv_mclass_top.sv rtl/cpu/l1d_cache.sv rtl/cpu/l1i_cache.sv \
-       rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
-COMMON := rtl/common/reset_sync.sv rtl/common/hbm_queue.sv rtl/common/chip_fabric.sv rtl/common/chip_periph.sv
+       rtl/cpu/mmu.sv rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
+COMMON := rtl/common/reset_sync.sv rtl/common/hbm_queue.sv rtl/common/chip_fabric.sv rtl/common/plic.sv rtl/common/chip_periph.sv
 AGI := rtl/agi/l3_slice.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_ctrl.sv rtl/agi/agi_die.sv
 RTL := $(CPU) $(COMMON) $(AGI)
-CPU_RTL := $(CPU) rtl/common/reset_sync.sv rtl/common/hbm_queue.sv rtl/common/chip_periph.sv \
+CPU_RTL := $(CPU) rtl/common/reset_sync.sv rtl/common/hbm_queue.sv rtl/common/plic.sv rtl/common/chip_periph.sv \
            rtl/agi/l3_slice.sv rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv
 DEFS := +define+BRV_RESET_PC=64\'h1000
 
@@ -33,9 +33,27 @@ SIMD := -DTB_NCH=4 -DTB_TW=3
 
 JOBS  ?= 2
 RVGCC ?= riscv64-unknown-elf-gcc
-RVFLAGS := -march=rv64im_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles
+RVFLAGS := -march=rv64ima_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles
 RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
-ISA_SKIP := rv64mi-p-breakpoint rv64mi-p-pmpaddr rv64ui-p-ma_data
+ISA_SKIP := rv64mi-p-breakpoint rv64mi-p-pmpaddr rv64ui-p-ma_data rv64ui-v-ma_data
+
+# riscv-tests: $(1) output directory, $(2) -march, $(3) p suites, $(4) v suites
+define build_isa
+	mkdir -p $(1)
+	rm -rf build/env && cp -r build/riscv-tests/env build/env && \
+	  sed -i 's/fssr x0;/.word 0x00301073;/' build/env/v/vm.c
+	cd build/riscv-tests/isa && for s in $(3); do for f in $$s/*.S; do \
+	  n=$$s-p-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
+	  $(RVGCC) -march=$(2) -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles -fvisibility=hidden \
+	    -I../env/p -Imacros/scalar -T../env/p/link.ld $$f -o $(CURDIR)/$(1)/$$n || exit 1; \
+	done; done; \
+	for s in $(4); do for f in $$s/*.S; do \
+	  n=$$s-v-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
+	  $(RVGCC) -march=$(2) -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles -fvisibility=hidden \
+	    -DENTROPY=0x$$(echo $$n | md5sum | cut -c 1-7) -std=gnu99 -O2 -I$(CURDIR)/build/env/v -I$(CURDIR)/sw/libc_shim -Imacros/scalar \
+	    -T$(CURDIR)/build/env/v/link.ld $(CURDIR)/build/env/v/entry.S $(CURDIR)/build/env/v/*.c $$f -o $(CURDIR)/$(1)/$$n || exit 1; \
+	done; done
+endef
 SIM := obj_dir/Vagi_die
 
 # CPU die simulated configuration
@@ -43,7 +61,7 @@ CPU_CORES := 8
 CPU_SIMP  := -GNUM_CORES=$(CPU_CORES) -GNCH=4 -GL3_SETS=64 -GL3_WAYS=4 -GSNOOP_K=2
 CPU_SIM   := obj_cpu/Vcpu_die
 
-.PHONY: lint lint-full build sw isa cpu-lint cpu-lint-full cpu-build cpu-sw cpu-isa isa-elfs test clean
+.PHONY: lint lint-full build sw isa cpu-lint cpu-lint-full cpu-build cpu-sw cpu-isa isa-elfs cpu-isa-elfs test clean
 
 lint:
 	verilator --lint-only -Wall $(DEFS) -GNCH=4 -GL3_SETS=64 -GL3_WAYS=4 -GRZN_MAXN=256 -GG_VCAP=1024 --top-module agi_die $(RTL)
@@ -69,12 +87,16 @@ build/riscv-tests:
 	git clone --recursive https://github.com/riscv-software-src/riscv-tests build/riscv-tests
 	cd build/riscv-tests && git checkout -q $(RVTESTS_COMMIT) && git submodule update -q --init --recursive
 
+# AGI die (cores without atomics): user, machine and supervisor tests, and the
+# user tests again under virtual memory (env/v: S-mode kernel, U-mode test)
 isa-elfs: build/riscv-tests
-	mkdir -p build/isa
-	cd build/riscv-tests/isa && for s in rv64ui rv64um rv64mi; do for f in $$s/*.S; do \
-	  n=$$s-p-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
-	  $(RVGCC) $(RVFLAGS) -fvisibility=hidden -I../env/p -Imacros/scalar -T../env/p/link.ld $$f -o $(CURDIR)/build/isa/$$n || exit 1; \
-	done; done
+	rm -rf build/isa
+	$(call build_isa,build/isa,rv64im_zicsr_zifencei,rv64ui rv64um rv64mi rv64si,rv64ui rv64um)
+
+# CPU die: the same plus the A extension
+cpu-isa-elfs: build/riscv-tests
+	rm -rf build/isa_a
+	$(call build_isa,build/isa_a,rv64ima_zicsr_zifencei,rv64ui rv64um rv64ua rv64mi rv64si,rv64ui rv64um rv64ua)
 
 isa: $(SIM) isa-elfs
 	$(SIM) $$(for e in build/isa/*; do echo +elf=$$e; done) +maxcycles=2000000
@@ -96,11 +118,12 @@ build/sw_cpu/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h
 	mkdir -p build/sw_cpu
 	$(RVGCC) $(RVFLAGS) -O2 -ffreestanding -DNUM_HARTS=$(CPU_CORES) -Wl,--no-warn-rwx-segments -T sw/link.ld sw/crt0.S $< -o $@
 
-cpu-sw: $(CPU_SIM) build/sw_cpu/hello.elf build/sw_cpu/smp_demo.elf build/sw_cpu/coh_test.elf
-	$(CPU_SIM) +elf=build/sw_cpu/hello.elf +elf=build/sw_cpu/smp_demo.elf +elf=build/sw_cpu/coh_test.elf +maxcycles=50000000
+cpu-sw: $(CPU_SIM) build/sw_cpu/hello.elf build/sw_cpu/smp_demo.elf build/sw_cpu/coh_test.elf build/sw_cpu/amo_test.elf build/sw_cpu/priv_test.elf
+	$(CPU_SIM) +elf=build/sw_cpu/hello.elf +elf=build/sw_cpu/smp_demo.elf +elf=build/sw_cpu/coh_test.elf \
+	  +elf=build/sw_cpu/amo_test.elf +elf=build/sw_cpu/priv_test.elf +maxcycles=50000000
 
-cpu-isa: $(CPU_SIM) isa-elfs
-	$(CPU_SIM) $$(for e in build/isa/*; do echo +elf=$$e; done) +maxcycles=2000000
+cpu-isa: $(CPU_SIM) cpu-isa-elfs
+	$(CPU_SIM) $$(for e in build/isa_a/*; do echo +elf=$$e; done) +maxcycles=2000000
 
 test: lint build sw isa cpu-lint cpu-build cpu-sw cpu-isa
 

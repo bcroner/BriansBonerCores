@@ -45,7 +45,7 @@ make lint-full # the die at full size: 128 HBM channels, 2.5 GiB L3
 | `hello`, `smp_demo` on 4 harts | pass |
 | `rzn_test`: 19 rounds (forward, reward, disincentive, 16 decays with reseeding) vs a C port of RZNAI_AGI | every firing bit, weight and target matches; forward passes take 22,807 cycles on the engine against 757,026 in C on one core |
 | `kb_test`: 40 BFS searches over a 1,140-entry Knowledge Bank vs a C port of `executeBFS` | all match (16 found a path, 13 overflowed the map and were checked); 147,414 cycles against 461,606 |
-| riscv-tests (rv64ui, rv64um, rv64mi) | 82 / 82 |
+| riscv-tests: rv64ui, um, mi, si, and ui, um under virtual memory | 156 / 156 |
 
 The simulated network and Knowledge Bank are small so the simulation runs
 fast. RZNAI_AGI's full network builds with
@@ -59,6 +59,10 @@ PCIe, NVMe and HBM PHYs are IP blocks and are not part of the RTL.
 (2 GiB), and a store broadcast of up to 8 stores per cycle that keeps the
 write-through L1s coherent. RTL is in `rtl/cpu_die/`.
 
+The cores are RV64IMA with M, S and U modes, Sv39 virtual memory and a PLIC,
+which is the ISA Linux needs ([docs/CORE.md](docs/CORE.md)). The AGI die's
+cores are the same, without atomics.
+
 ```
 make cpu-lint-full  # 256 cores at full size (about 3.5 minutes, 11 GB of memory)
 make cpu-build cpu-sw cpu-isa
@@ -69,7 +73,8 @@ make cpu-build cpu-sw cpu-isa
 | `make cpu-lint-full` (256 cores, 2 GiB L3), `make cpu-lint` | clean |
 | `hello`, `smp_demo` on 8 harts | pass |
 | `coh_test` on 8 harts: token ring, false sharing, message passing; memory latency 1 to 400 cycles; 1 and 2 store lanes | 0 errors; it fails when the snoop is disconnected |
-| riscv-tests | 82 / 82 |
+| riscv-tests: rv64ui, um, ua, mi, si, and ui, um, ua under virtual memory | 194 / 194 |
+| `amo_test` (atomics on 8 harts), `priv_test` (delegation, Sv39, page faults, PLIC) | pass |
 
 ## License
 
