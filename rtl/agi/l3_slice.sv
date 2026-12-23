@@ -97,6 +97,7 @@ module l3_slice #(
     end
 
     logic [WB-1:0] vway;              // victim / fill way
+    wire  [$clog2(SETS*WAYS)-1:0] fslot = $clog2(SETS*WAYS)'(slot(r_set, int'(vway)));  // its slot
     logic [511:0]  line;              // the line being completed (hit data or fill)
     logic [511:0]  merged;
     always_comb
@@ -163,11 +164,11 @@ module l3_slice #(
                     st   <= DONE;
                 end
                 DONE: begin
-                    tag_mem[slot(r_set, int'(vway))]  <= r_tg;
-                    data_mem[slot(r_set, int'(vway))] <= r_we ? merged : line;
-                    valid[slot(r_set, int'(vway))]    <= 1'b1;
-                    if (r_we) dirty[slot(r_set, int'(vway))] <= 1'b1;
-                    else if (!hit_q) dirty[slot(r_set, int'(vway))] <= 1'b0;
+                    tag_mem[fslot]  <= r_tg;
+                    data_mem[fslot] <= r_we ? merged : line;
+                    valid[fslot]    <= 1'b1;
+                    if (r_we) dirty[fslot] <= 1'b1;
+                    else if (!hit_q) dirty[fslot] <= 1'b0;
                     if (!r_we) begin
                         out_rsp_valid <= 1'b1;
                         out_rsp_tag   <= r_tag;
