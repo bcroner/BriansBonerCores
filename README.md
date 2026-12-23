@@ -1,2 +1,57 @@
 # BriansBonerCores
-a 256-core RISC-V server workstation chip design
+
+A four-die package: 256 RISC-V cores, an AGI die, a graphics die and a 3SAT
+die, each with 64 GB of memory and its own 4 TB NVMe drive, connected by
+PCIe x16. That is 256 GB and 16 TB per package. There are two tiers: LPDDR5X
+at low clocks for phones, tablets, laptops and robot brains, and HBM at high
+clocks for a mini-ITX workstation with a 1,600 W 80 Plus Platinum supply. Both
+run full Linux. Phones and tablets use an Android-style interface, and the
+command line is always available.
+
+| Die | Job |
+|---|---|
+| BriansAGIOptimizer | RZNAI_AGI network, Knowledge Bank and BFS planner, ~2.5 GiB L3 |
+| BriansArch | graphics and the AGSI utility language |
+| BriansSupercompute | 3SAT acceleration |
+| BriansRISCV-256 | 256 BriansRISCV cores |
+
+- [docs/PACKAGE.md](docs/PACKAGE.md) covers the package: dies, links (52 PCIe lanes per die), memory, the two power tiers, what limits the phone, and software.
+- [docs/AGI_DIE.md](docs/AGI_DIE.md) covers the AGI die: L3 sizing, the RZN and graph engines, and the register map.
+
+## The BriansAGIOptimizer die (RTL in this repo)
+
+```
+rtl/cpu/      BriansRISCV cores, L1I/L1D, 4-core cluster (from BriansChip)
+rtl/common/   fabric, HBM queues, peripherals, reset
+rtl/agi/      l3_slice, rzn_engine, graph_engine, agi_ctrl, agi_die (top)
+sw/           crt0, hello, smp_demo, rzn_test, kb_test, agi.h
+tb/           Verilator testbench with an HBM model per channel
+```
+
+To build and test, you need Verilator 5, g++ and riscv64-unknown-elf-gcc:
+
+```
+make test      # lint, build, sw, isa
+make lint-full # the die at full size: 128 HBM channels, 2.5 GiB L3
+```
+
+### Results
+
+| Check | Result |
+|---|---|
+| `make lint` (all warnings) | clean |
+| `make lint-full` (full size, 2.5 GiB L3) | clean |
+| `hello`, `smp_demo` on 4 harts | pass |
+| `rzn_test`: 19 rounds (forward, reward, disincentive, 16 decays with reseeding) vs a C port of RZNAI_AGI | every firing bit, weight and target matches; forward passes take 22,807 cycles on the engine against 757,026 in C on one core |
+| `kb_test`: 40 BFS searches over a 1,140-entry Knowledge Bank vs a C port of `executeBFS` | all match (16 found a path, 13 overflowed the map and were checked); 147,414 cycles against 461,606 |
+| riscv-tests (rv64ui, rv64um, rv64mi) | 82 / 82 |
+
+The simulated network and Knowledge Bank are small so the simulation runs
+fast. RZNAI_AGI's full network builds with
+`-DIN_SZ=16 -DIN_Q=7 -DHIDDEN_CT=16`.
+
+PCIe, NVMe and HBM PHYs are IP blocks and are not part of the RTL.
+
+## License
+
+AGPLv3, see [LICENSE](LICENSE).

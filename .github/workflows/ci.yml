@@ -1,0 +1,32 @@
+name: BriansBonerCores verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Verilator and the RISC-V toolchain
+        run: sudo apt-get update && sudo apt-get install -y verilator g++ make gcc-riscv64-unknown-elf
+
+      - name: Lint the AGI die (all warnings are errors)
+        run: make lint
+
+      - name: Lint the AGI die at full size (128 HBM channels, 2.5 GiB L3)
+        run: make lint-full
+
+      - name: Build the AGI die simulator
+        run: make build JOBS=2
+
+      - name: C programs (hello, smp_demo, RZN engine and graph engine against C references)
+        run: make sw
+
+      - name: Official riscv-tests on the die's CPU
+        run: make isa
