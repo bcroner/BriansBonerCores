@@ -8,6 +8,6 @@ SECTIONS
   .data   : { *(.data .data.*) *(.sdata .sdata.*) }
   .bss    : { *(.bss .bss.*) *(.sbss .sbss.*) *(COMMON) }
   . = ALIGN(16);
-  . += 0x10000;
+  . += 0x400000;              /* 16 KB of stack for each of up to 256 harts */
   _stack_top = .;
 }

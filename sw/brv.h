@@ -2,7 +2,9 @@
 #pragma once
 #include <stdint.h>
 
+#ifndef NUM_HARTS
 #define NUM_HARTS 4
+#endif
 #define UART_THR  ((volatile uint8_t*)0x10000000UL)
 #define UART_LSR  ((volatile uint8_t*)0x10000005UL)
 #define FINISHER  ((volatile uint32_t*)0x00100000UL)

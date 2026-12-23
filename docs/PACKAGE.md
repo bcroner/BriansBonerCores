@@ -109,5 +109,9 @@ the first targets; the phone is the stretch target.
 - This specification.
 - The **BriansAGIOptimizer die**: RTL for its CPU cluster, L3, RZN engine and
   graph engine, simulated end to end (`docs/AGI_DIE.md`).
-- The other three dies are their own repositories; the package links and the
-  CPU-die scaling to 256 cores come next.
+- The **BriansRISCV-256 CPU die**: RTL for 256 cores, the crossbar, store
+  broadcast coherence and 2 GiB of L3, linted at full size and simulated
+  with 8 cores (`docs/CPU_DIE.md`).
+- BriansArch and BriansSupercompute are their own repositories. Next come
+  the core features Linux needs (atomics, supervisor mode and an MMU), then
+  the package links.

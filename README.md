@@ -17,6 +17,7 @@ command line is always available.
 
 - [docs/PACKAGE.md](docs/PACKAGE.md) covers the package: dies, links (52 PCIe lanes per die), memory, the two power tiers, what limits the phone, and software.
 - [docs/AGI_DIE.md](docs/AGI_DIE.md) covers the AGI die: L3 sizing, the RZN and graph engines, and the register map.
+- [docs/CPU_DIE.md](docs/CPU_DIE.md) covers the 256-core CPU die: area, how 256 cores stay coherent, and what it still needs to be a Threadripper-class part.
 
 ## The BriansAGIOptimizer die (RTL in this repo)
 
@@ -51,6 +52,24 @@ fast. RZNAI_AGI's full network builds with
 `-DIN_SZ=16 -DIN_Q=7 -DHIDDEN_CT=16`.
 
 PCIe, NVMe and HBM PHYs are IP blocks and are not part of the RTL.
+
+## The BriansRISCV-256 CPU die (RTL in this repo)
+
+256 BriansRISCV cores, each with its own crossbar port, 128 L3 slices
+(2 GiB), and a store broadcast of up to 8 stores per cycle that keeps the
+write-through L1s coherent. RTL is in `rtl/cpu_die/`.
+
+```
+make cpu-lint-full  # 256 cores at full size (about 3.5 minutes, 11 GB of memory)
+make cpu-build cpu-sw cpu-isa
+```
+
+| Check | Result |
+|---|---|
+| `make cpu-lint-full` (256 cores, 2 GiB L3), `make cpu-lint` | clean |
+| `hello`, `smp_demo` on 8 harts | pass |
+| `coh_test` on 8 harts: token ring, false sharing, message passing; memory latency 1 to 400 cycles; 1 and 2 store lanes | 0 errors; it fails when the snoop is disconnected |
+| riscv-tests | 82 / 82 |
 
 ## License
 

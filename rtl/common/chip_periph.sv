@@ -60,7 +60,12 @@ module chip_periph #(
     wire [511:0] rom_line = {{13{NOP}}, ROM2, ROM1, ROM0};
 
     logic [63:0] mtime;
-    logic [63:0] mtimecmp [NUM_HARTS];
+    logic [NUM_HARTS-1:0][63:0] mtimecmp;
+    localparam int unsigned HB = (NUM_HARTS > 1) ? $clog2(NUM_HARTS) : 1;
+    // the hart a mtimecmp offset names, and whether it exists
+    wire  [63:0]  mtc_off = io_addr - CLINT - 64'h4000;
+    wire          mtc_ok  = (mtc_off >> 3) < 64'(NUM_HARTS);
+    wire  [HB-1:0] mtc_h  = HB'(mtc_off >> 3);
 
     // accelerator registers, and (when GPU_WIN_BYTES is not 0) the GPU windows
     wire  in_win = GPU_WIN_BYTES != 0 && io_addr - GPU_WIN < GPU_WIN_BYTES;
@@ -86,9 +91,7 @@ module chip_periph #(
                 for (int h = 0; h < int'(NUM_HARTS); h++)
                     if (64'(h) / 64'd2 == (coff >> 3)) io_rdata[(h % 2) * 32] = irq_msip[h];
             end else if (coff == 64'hBFF8) io_rdata = mtime;
-            else if (coff < 64'hBFF8)
-                for (int h = 0; h < int'(NUM_HARTS); h++)
-                    if (64'(h) == ((coff - 64'h4000) >> 3)) io_rdata = mtimecmp[h];
+            else if (coff < 64'hBFF8 && mtc_ok) io_rdata = mtimecmp[mtc_h];
         end else if (io_addr >= UART && io_addr < UART + 64'h100 && io_addr[7:3] == 5'd0) begin
             io_rdata = 64'h60 << 40;   // line status: transmitter empty
         end else if (is_gpu) begin
@@ -107,7 +110,9 @@ module chip_periph #(
             uart_tx_data  <= '0;
             exit_valid    <= 1'b0;
             exit_code     <= '0;
-            for (int h = 0; h < int'(NUM_HARTS); h++) mtimecmp[h] <= '1;
+            /* verilator lint_off WIDTHCONCAT */   // 64 bits per hart
+            mtimecmp      <= '1;
+            /* verilator lint_on WIDTHCONCAT */
         end else begin
             mtime         <= mtime + 64'd1;
             uart_tx_valid <= 1'b0;
@@ -117,11 +122,9 @@ module chip_periph #(
                     if (coff < 64'h4000) begin
                         for (int h = 0; h < int'(NUM_HARTS); h++)
                             if (64'(h) / 64'd2 == (coff >> 3) && io_wmask[(h % 2) * 4]) irq_msip[h] <= io_wdata[(h % 2) * 32];
-                    end else if (coff < 64'hBFF8) begin
-                        for (int h = 0; h < int'(NUM_HARTS); h++)
-                            if (64'(h) == ((coff - 64'h4000) >> 3))
-                                for (int b = 0; b < 8; b++)
-                                    if (io_wmask[b]) mtimecmp[h][b*8 +: 8] <= io_wdata[b*8 +: 8];
+                    end else if (coff < 64'hBFF8 && mtc_ok) begin
+                        for (int b = 0; b < 8; b++)
+                            if (io_wmask[b]) mtimecmp[mtc_h][b*8 +: 8] <= io_wdata[b*8 +: 8];
                     end
                 end else if (io_addr == UART && io_wmask[0]) begin
                     uart_tx_valid <= 1'b1;

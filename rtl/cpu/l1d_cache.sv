@@ -1,6 +1,6 @@
 // Per-core L1 data cache: direct-mapped, 64-byte lines, write-through with no
 // write-allocate. Coherence is kept by write-update snooping: every store
-// performed on the cluster bus (by any core) is broadcast and merged into any
+// performed on the bus (by any core; up to SNOOP_K per cycle) is broadcast and merged into any
 // L1 line holding that address, in the same cycle memory is written. Addresses
 // outside RAM (MMIO) bypass the cache.
 //
@@ -16,7 +16,8 @@ module l1d_cache
 #(
     parameter int unsigned     LINES     = 128,
     parameter logic [63:0]     RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0]     RAM_BYTES = 64'h0080_0000
+    parameter logic [63:0]     RAM_BYTES = 64'h0080_0000,
+    parameter int unsigned     SNOOP_K   = 1      // store snoops per cycle
 )(
     input  logic          clk,
     input  logic          rst_n,
@@ -41,11 +42,11 @@ module l1d_cache
     input  logic [63:0]   bus_rdata_i,
     input  logic [511:0]  bus_rline_i,
 
-    // Store snoop broadcast
-    input  logic          snoop_valid_i,
-    input  logic [63:0]   snoop_addr_i,
-    input  logic [63:0]   snoop_wdata_i,
-    input  logic [7:0]    snoop_wmask_i,
+    // Store snoop broadcast: up to SNOOP_K stores per cycle, to distinct lines
+    input  logic [SNOOP_K-1:0]       snoop_valid_i,
+    input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
+    input  logic [SNOOP_K-1:0][63:0] snoop_wdata_i,
+    input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
 
     // Line invalidation (another bus master, e.g. DMA, wrote the line)
     input  logic          inval_valid_i,
@@ -128,8 +129,12 @@ module l1d_cache
     wire [IB-1:0] ci = cur_addr[6 +: IB];
     wire [TB-1:0] ct = cur_addr[63 -: TB];
     // a write elsewhere touches the line being refilled
-    wire touch = (snoop_valid_i && snoop_addr_i[63:6] == cur_addr[63:6]) ||
-                 (inval_valid_i && inval_addr_i[63:6] == cur_addr[63:6]);
+    logic touch;
+    always_comb begin
+        touch = inval_valid_i && inval_addr_i[63:6] == cur_addr[63:6];
+        for (int k = 0; k < int'(SNOOP_K); k++)
+            if (snoop_valid_i[k] && snoop_addr_i[k][63:6] == cur_addr[63:6]) touch = 1'b1;
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -161,14 +166,15 @@ module l1d_cache
                 end
                 if (touch) p_poison <= 1'b1;
             end
-            if (snoop_valid_i) begin
-                logic [IB-1:0] si;
-                si = snoop_addr_i[6 +: IB];
-                if (valid[si] && tag[si] == snoop_addr_i[63 -: TB])
-                    for (int b = 0; b < 8; b++)
-                        if (snoop_wmask_i[b])
-                            data[si][snoop_addr_i[5:3]*64 + b*8 +: 8] <= snoop_wdata_i[b*8 +: 8];
-            end
+            for (int k = 0; k < int'(SNOOP_K); k++)
+                if (snoop_valid_i[k]) begin
+                    logic [IB-1:0] si;
+                    si = snoop_addr_i[k][6 +: IB];
+                    if (valid[si] && tag[si] == snoop_addr_i[k][63 -: TB])
+                        for (int b = 0; b < 8; b++)
+                            if (snoop_wmask_i[k][b])
+                                data[si][snoop_addr_i[k][5:3]*64 + b*8 +: 8] <= snoop_wdata_i[k][b*8 +: 8];
+                end
             if (inval_valid_i && valid[inval_addr_i[6 +: IB]] && tag[inval_addr_i[6 +: IB]] == inval_addr_i[63 -: TB])
                 valid[inval_addr_i[6 +: IB]] <= 1'b0;
         end

@@ -30,3 +30,18 @@ jobs:
 
       - name: Official riscv-tests on the die's CPU
         run: make isa
+
+      - name: Lint the CPU die (all warnings are errors)
+        run: make cpu-lint
+
+      - name: Lint the CPU die at full size (256 cores, 128 channels, 2 GiB L3)
+        run: make cpu-lint-full
+
+      - name: Build the CPU die simulator (8 cores)
+        run: make cpu-build JOBS=2
+
+      - name: C programs on the CPU die (hello, smp_demo, coherence test)
+        run: make cpu-sw
+
+      - name: Official riscv-tests on the CPU die
+        run: make cpu-isa

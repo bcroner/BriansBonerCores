@@ -12,7 +12,8 @@
 module l1i_cache
     import riscv_mclass_pkg::*;
 #(
-    parameter int unsigned LINES = 512          // 32 KB
+    parameter int unsigned LINES   = 512,       // 32 KB
+    parameter int unsigned SNOOP_K = 1          // store snoops per cycle
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -27,8 +28,8 @@ module l1i_cache
     input  logic                    bus_gnt_i,
     input  logic [511:0]            bus_rline_i,
 
-    input  logic                    snoop_valid_i,
-    input  logic [63:0]             snoop_addr_i,
+    input  logic [SNOOP_K-1:0]       snoop_valid_i,
+    input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
     input  logic                    inval_valid_i,
     input  logic [63:0]             inval_addr_i
 );
@@ -60,8 +61,12 @@ module l1i_cache
     wire  [63:0] miss_addr = {fetch_addr_i[63:6], 6'd0};
     assign bus_req_o  = pend || !hit;
     assign bus_addr_o = pend ? p_addr : miss_addr;
-    wire touch = (snoop_valid_i && snoop_addr_i[63:6] == bus_addr_o[63:6]) ||
-                 (inval_valid_i && inval_addr_i[63:6] == bus_addr_o[63:6]);
+    logic touch;
+    always_comb begin
+        touch = inval_valid_i && inval_addr_i[63:6] == bus_addr_o[63:6];
+        for (int k = 0; k < int'(SNOOP_K); k++)
+            if (snoop_valid_i[k] && snoop_addr_i[k][63:6] == bus_addr_o[63:6]) touch = 1'b1;
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -85,8 +90,10 @@ module l1i_cache
                 end
                 if (touch) poison <= 1'b1;
             end
-            if (snoop_valid_i && valid[snoop_addr_i[6 +: IB]] && tag[snoop_addr_i[6 +: IB]] == snoop_addr_i[63 -: TB])
-                valid[snoop_addr_i[6 +: IB]] <= 1'b0;
+            for (int k = 0; k < int'(SNOOP_K); k++)
+                if (snoop_valid_i[k] && valid[snoop_addr_i[k][6 +: IB]] &&
+                    tag[snoop_addr_i[k][6 +: IB]] == snoop_addr_i[k][63 -: TB])
+                    valid[snoop_addr_i[k][6 +: IB]] <= 1'b0;
             if (inval_valid_i && valid[inval_addr_i[6 +: IB]] && tag[inval_addr_i[6 +: IB]] == inval_addr_i[63 -: TB])
                 valid[inval_addr_i[6 +: IB]] <= 1'b0;
         end

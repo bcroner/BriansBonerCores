@@ -13,7 +13,8 @@ module riscv_soc_tile
     parameter logic [63:0] RAM_BASE     = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES    = 64'h0080_0000,
     parameter int unsigned ILINES       = 512,
-    parameter int unsigned DLINES       = 128
+    parameter int unsigned DLINES       = 128,
+    parameter int unsigned SNOOP_K      = 1     // store snoops per cycle
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -28,10 +29,10 @@ module riscv_soc_tile
     input  logic [63:0]             bus_rdata_i,
     input  logic [511:0]            bus_rline_i,
     // Store snoop broadcast and line invalidation
-    input  logic                    snoop_valid_i,
-    input  logic [63:0]             snoop_addr_i,
-    input  logic [63:0]             snoop_wdata_i,
-    input  logic [7:0]              snoop_wmask_i,
+    input  logic [SNOOP_K-1:0]       snoop_valid_i,
+    input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
+    input  logic [SNOOP_K-1:0][63:0] snoop_wdata_i,
+    input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
     input  logic                    inval_valid_i,
     input  logic [63:0]             inval_addr_i,
     // Interrupts
@@ -80,7 +81,7 @@ module riscv_soc_tile
 
     logic        i_req, i_gnt;
     logic [63:0] i_addr;
-    l1i_cache #(.LINES(ILINES)) u_l1i (
+    l1i_cache #(.LINES(ILINES), .SNOOP_K(SNOOP_K)) u_l1i (
         .clk          (clk),
         .rst_n        (rst_n),
         .fetch_addr_i (imem_addr),
@@ -100,7 +101,7 @@ module riscv_soc_tile
     logic        d_req, d_we, d_line, d_gnt;
     logic [63:0] d_addr, d_wdata;
     logic [7:0]  d_wmask;
-    l1d_cache #(.LINES(DLINES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_l1d (
+    l1d_cache #(.LINES(DLINES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .SNOOP_K(SNOOP_K)) u_l1d (
         .clk          (clk),
         .rst_n        (rst_n),
         .req_i        (dreq),
