@@ -47,7 +47,9 @@ jobs:
         run: make cpu-isa
 
   linux:
-    runs-on: ubuntu-latest
+    # Linux 6.6 does not build with GCC 15 (C23 by default), the cross
+    # compiler of ubuntu-latest (26.04); 24.04 has GCC 13, as used for linux/boot.log
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - name: Checkout repository

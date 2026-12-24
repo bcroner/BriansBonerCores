@@ -2,7 +2,8 @@
 # Build the Linux boot image for the BriansRISCV CPU die:
 #   OpenSBI v1.5.1 (generic platform, fw_payload) carrying Linux v6.6 and the
 #   device tree, as one ELF the testbench loads at 0x8000_0000.
-# Needs: riscv64-linux-gnu-gcc, dtc, flex, bison, bc.
+# Needs: riscv64-linux-gnu-gcc (GCC 14 or older: Linux 6.6 does not build with
+# GCC 15), dtc, flex, bison, bc.
 # Usage: linux/build.sh [work-dir]   (default: build/linux)
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)

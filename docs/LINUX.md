@@ -11,7 +11,8 @@ make linux-sim     # a 1-core CPU die simulator
 make linux-boot    # boot; console on stdout, progress on stderr
 ```
 
-Needs `riscv64-linux-gnu-gcc`, `dtc`, `flex`, `bison`, `bc` and Verilator 5.
+Needs `riscv64-linux-gnu-gcc` (GCC 14 or older: Linux 6.6 does not build with
+GCC 15), `dtc`, `flex`, `bison`, `bc` and Verilator 5.
 CI does all three on every push.
 
 ## What runs
