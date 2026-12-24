@@ -19,14 +19,14 @@
 module cpu_die
     import riscv_mclass_pkg::*;
 #(
-    parameter int unsigned NUM_CORES = 256,       // power of 2, at most 256 (8-bit hart IDs)
+    parameter int unsigned NUM_CORES = 256,       // 1 or a power of 2, at most 256 (8-bit hart IDs)
     parameter int unsigned NCH       = 128,
     parameter int unsigned L3_SETS   = 16384,
     parameter int unsigned L3_WAYS   = 16,
     parameter int unsigned SNOOP_K   = 8,
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,      // 64 GB
-    localparam int unsigned TW       = $clog2(NUM_CORES),
+    localparam int unsigned TW       = (NUM_CORES > 1) ? $clog2(NUM_CORES) : 1,
     localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))
 )(
     input  logic                    clk,

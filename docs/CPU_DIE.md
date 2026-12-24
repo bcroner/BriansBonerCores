@@ -96,8 +96,7 @@ the time.
 ## What stands between this die and a Threadripper-class part
 
 The cores now have atomics, supervisor and user modes, Sv39 and a PLIC
-(`docs/CORE.md`), the ISA Linux needs. Booting it takes firmware (OpenSBI), a
-device tree and a UART that receives. What is left for performance, in order:
+(`docs/CORE.md`), and Linux 6.6 boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in order:
 
 1. **Non-blocking caches and a private L2.** Each core has one memory
    transaction in flight and an 8 KB L1D, so it waits out every miss. A

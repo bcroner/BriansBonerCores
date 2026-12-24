@@ -45,3 +45,25 @@ jobs:
 
       - name: Official riscv-tests on the CPU die
         run: make cpu-isa
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Verilator and the Linux build tools
+        run: sudo apt-get update && sudo apt-get install -y verilator g++ make gcc-riscv64-linux-gnu device-tree-compiler flex bison bc cpio
+
+      - name: Build OpenSBI, Linux 6.6 and the device tree
+        run: make linux-image
+
+      - name: Build the 1-core CPU die simulator
+        run: make linux-sim JOBS=2
+
+      - name: Boot Linux on the CPU die RTL
+        run: |
+          make linux-boot | tee boot.log
+          grep -q "Hello from Linux user space on BriansRISCV" boot.log
+          grep -q "reboot: Power down" boot.log

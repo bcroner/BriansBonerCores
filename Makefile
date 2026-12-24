@@ -14,7 +14,12 @@
 #   make cpu-sw        hello, smp_demo, coh_test on all 8 harts
 #   make cpu-isa       official riscv-tests on the CPU die
 #
-#   make test        everything above except the full-size lints
+# Linux on the CPU die (docs/LINUX.md):
+#   make linux-image   OpenSBI + Linux 6.6 + device tree as build/linux/fw_payload.elf
+#   make linux-sim     a 1-core CPU die simulator (2 MiB L3)
+#   make linux-boot    boot it, console on stdout, progress on stderr
+#
+#   make test        everything above except the full-size lints and Linux
 
 CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
        rtl/cpu/rename_10wide.sv rtl/cpu/issue_queue.sv rtl/cpu/phys_regfile.sv rtl/cpu/exec_21pipe_engine.sv \
@@ -61,7 +66,7 @@ CPU_CORES := 8
 CPU_SIMP  := -GNUM_CORES=$(CPU_CORES) -GNCH=4 -GL3_SETS=64 -GL3_WAYS=4 -GSNOOP_K=2
 CPU_SIM   := obj_cpu/Vcpu_die
 
-.PHONY: lint lint-full build sw isa cpu-lint cpu-lint-full cpu-build cpu-sw cpu-isa isa-elfs cpu-isa-elfs test clean
+.PHONY: lint lint-full build sw isa cpu-lint cpu-lint-full cpu-build cpu-sw cpu-isa isa-elfs cpu-isa-elfs linux-sim linux-image linux-boot test clean
 
 lint:
 	verilator --lint-only -Wall $(DEFS) -GNCH=4 -GL3_SETS=64 -GL3_WAYS=4 -GRZN_MAXN=256 -GG_VCAP=1024 --top-module agi_die $(RTL)
@@ -122,10 +127,29 @@ cpu-sw: $(CPU_SIM) build/sw_cpu/hello.elf build/sw_cpu/smp_demo.elf build/sw_cpu
 	$(CPU_SIM) +elf=build/sw_cpu/hello.elf +elf=build/sw_cpu/smp_demo.elf +elf=build/sw_cpu/coh_test.elf \
 	  +elf=build/sw_cpu/amo_test.elf +elf=build/sw_cpu/priv_test.elf +maxcycles=50000000
 
+# ---------------- Linux on the CPU die ----------------
+LINUX_SIMP := -GNUM_CORES=1 -GNCH=4 -GL3_SETS=1024 -GL3_WAYS=8 -GSNOOP_K=1
+LINUX_SIM  := obj_linux/Vcpu_die
+
+$(LINUX_SIM): $(CPU_RTL) tb/tb_cpu.cpp
+	verilator -O3 --x-assign fast --x-initial fast --cc --exe --build -j $(JOBS) --Mdir obj_linux -Wno-fatal \
+	  -Wno-lint -Wno-style $(DEFS) $(LINUX_SIMP) --top-module cpu_die $(CPU_RTL) tb/tb_cpu.cpp \
+	  -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_TW=1 -DTB_CORES=1"
+
+linux-sim: $(LINUX_SIM)
+
+build/linux/fw_payload.elf: linux/build.sh linux/briansriscv.dts linux/kernel.config linux/init.S linux/initramfs.list
+	linux/build.sh build/linux
+
+linux-image: build/linux/fw_payload.elf
+
+linux-boot: $(LINUX_SIM) build/linux/fw_payload.elf
+	$(LINUX_SIM) +elf=build/linux/fw_payload.elf +verbose +progress=10000000 +maxcycles=4000000000
+
 cpu-isa: $(CPU_SIM) cpu-isa-elfs
 	$(CPU_SIM) $$(for e in build/isa_a/*; do echo +elf=$$e; done) +maxcycles=2000000
 
 test: lint build sw isa cpu-lint cpu-build cpu-sw cpu-isa
 
 clean:
-	rm -rf obj_dir obj_cpu build
+	rm -rf obj_dir obj_cpu obj_linux build

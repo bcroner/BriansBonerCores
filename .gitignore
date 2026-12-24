@@ -2,3 +2,4 @@ obj_dir/
 build/
 *.log
 obj_cpu/
+obj_linux/

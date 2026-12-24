@@ -90,5 +90,4 @@ from it.
 
 - Floating point (F, D), compressed instructions (C), vectors (V).
 - PMP and ASIDs.
-- Booting Linux: OpenSBI, a device tree, and a UART that receives. The ISA
-  is now there for it.
+- A UART that receives (Linux boots and runs `/init`; see `docs/LINUX.md`).

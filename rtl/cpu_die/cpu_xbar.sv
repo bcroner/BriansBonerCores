@@ -31,14 +31,14 @@
 //   * an accepted store or AMO to a reserved line clears the reservation; any
 //     SC clears its own master's.
 module cpu_xbar #(
-    parameter int unsigned M         = 256,        // masters (power of 2)
+    parameter int unsigned M         = 256,        // masters (1 or a power of 2)
     parameter int unsigned NS        = 128,        // L3 slices (power of 2)
     parameter int unsigned K         = 8,          // store snoop lanes
     parameter int unsigned QD        = 8,          // queue depth per slice
     parameter int unsigned CAW       = 28,         // slice line-address width
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,
-    localparam int unsigned TW       = $clog2(M),
+    localparam int unsigned TW       = (M > 1) ? $clog2(M) : 1,
     localparam int unsigned CB       = (NS > 1) ? $clog2(NS) : 1,
     localparam int unsigned KB       = $clog2(K + 1),
     localparam int unsigned LB       = (K > 1) ? $clog2(K) : 1
@@ -260,14 +260,14 @@ module cpu_xbar #(
             end
             for (int s = 0; s < int'(NS); s++)
                 if (acc[s]) begin
-                    rr[s] <= win[s] + 1'b1;
+                    rr[s] <= (M > 1) ? win[s] + 1'b1 : '0;
                     if (!st[win[s]]) begin       // reads, LR, AMOs wait for the slice
                         inflight[win[s]] <= 1'b1;
                         wsel[win[s]]     <= m_addr[win[s]][5:3];
                     end
                 end
             if (io_any) begin
-                io_rr            <= io_sel + 1'b1;
+                io_rr            <= (M > 1) ? io_sel + 1'b1 : '0;
                 inflight[io_sel] <= 1'b1;
                 io_req_r         <= 1'b1;
                 io_tag           <= io_sel;

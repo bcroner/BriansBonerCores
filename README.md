@@ -76,6 +76,17 @@ make cpu-build cpu-sw cpu-isa
 | riscv-tests: rv64ui, um, ua, mi, si, and ui, um, ua under virtual memory | 194 / 194 |
 | `amo_test` (atomics on 8 harts), `priv_test` (delegation, Sv39, page faults, PLIC) | pass |
 
+## Linux
+
+Linux 6.6 boots on the CPU die's RTL in Verilator: OpenSBI, the kernel and a
+user-space `/init`, then power-off, in 41.5 million cycles, about five
+minutes of simulation. See [docs/LINUX.md](docs/LINUX.md) and
+[linux/boot.log](linux/boot.log). CI boots it on every push.
+
+```
+make linux-image linux-sim linux-boot
+```
+
 ## License
 
 AGPLv3, see [LICENSE](LICENSE).

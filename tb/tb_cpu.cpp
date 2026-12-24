@@ -1,6 +1,8 @@
+#include <chrono>
 // BriansRISCV-256 CPU die testbench (Verilator), same model as tb_agi.cpp.
 //
-//   Vcpu_die +elf=prog.elf [+elf=...] [+hbmlat=N] [+maxcycles=N] [+verbose]
+//   Vcpu_die +elf=prog.elf [+elf=...] [+hbmlat=N] [+maxcycles=N] [+verbose] [+progress=N]
+//   (+progress: every N cycles, print cycles, instructions and speed on stderr)
 //
 // Each ELF runs on a fresh die: the image is placed in the HBM model, reset is
 // released, and every hart starts in the boot ROM and jumps to 0x8000_0000.
@@ -110,6 +112,8 @@ template <class T> static uint64_t get_field(const T& w, unsigned lo, unsigned n
 
 struct Result { bool pass = false; uint64_t cycles = 0; std::string why, uart; };
 
+static uint64_t g_progress = 0;
+
 static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, bool verbose) {
     Result r;
     Memory mem;
@@ -197,6 +201,13 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
         }
         uint64_t mi = 0;
         for (int h = 0; h < TB_CORES; ++h) mi += top->minstret[h];
+        if (g_progress && cycle % g_progress == 0) {
+            static auto t0 = std::chrono::steady_clock::now();
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "[progress] cycle %llu  instret %llu  IPC %.3f  %.0f s  %.0f cycles/s\n",
+                         (unsigned long long)cycle, (unsigned long long)mi, cycle ? double(mi) / double(cycle) : 0.0,
+                         s, s > 0 ? double(cycle) / s : 0.0);
+        }
         if (mi != last_minstret) { last_minstret = mi; last_progress = cycle; }
         if (cycle - last_progress > 200000) { r.why = "no instruction retired for 200000 cycles"; r.cycles = cycle; return r; }
     }
@@ -216,6 +227,7 @@ int main(int argc, char** argv) {
         else if (a == "+verbose") verbose = true;
         else if (a.rfind("+hbmlat=", 0) == 0) lat = std::stoull(a.substr(8));
         else if (a.rfind("+maxcycles=", 0) == 0) max_cycles = std::stoull(a.substr(11));
+        else if (a.rfind("+progress=", 0) == 0) g_progress = std::stoull(a.substr(10));
     }
     int fails = 0;
     for (auto& e : elfs) {
