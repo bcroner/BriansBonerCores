@@ -6,10 +6,13 @@ module boner_core #(
     input  logic        clk,
     input  logic        rst_n,
     input  logic        irq_sched,
+    output logic [31:0] core_id_out,
     output logic [63:0] cycle_count,
     output logic [63:0] debug_r10,
     output logic        halted
 );
+
+    assign core_id_out = 32'(CORE_ID);
 
     // Custom BriansArch / RISC-V Opcodes
     localparam logic [6:0] OP_IMM     = 7'b0010011;
@@ -18,30 +21,32 @@ module boner_core #(
     localparam logic [6:0] OP_SYSTEM  = 7'b1110011;
 
     logic [63:0] pc;
-    logic [63:0] regs [0:31];
-    logic [31:0] imem [0:255];
+    logic [63:0] regs [0:31] /*verilator public_flat_rw*/;
+    logic [31:0] imem [0:255] /*verilator public_flat_rw*/;
 
-    wire [31:0] instr  = imem[pc[9:2]];
-    wire [6:0]  opcode = instr[6:0];
-    wire [4:0]  rd     = instr[11:7];
-    wire [2:0]  funct3 = instr[14:12];
-    wire [4:0]  rs1    = instr[19:15];
-    wire [4:0]  rs2    = instr[24:20];
-    wire [6:0]  funct7 = instr[31:25];
-    wire [63:0] imm_i  = {{52{instr[31]}}, instr[31:20]};
+    wire [31:0] instr      = imem[pc[9:2]];
+    wire [6:0]  opcode     = instr[6:0];
+    wire [4:0]  rd         = instr[11:7];
+    wire [2:0]  funct3     = instr[14:12];
+    wire [4:0]  rs1        = instr[19:15];
+    wire [4:0]  rs2        = instr[24:20];
+    wire        funct7_sub = instr[30];
+    wire [63:0] imm_i      = {{52{instr[31]}}, instr[31:20]};
 
-    // 3SAT Clause Hardware Accelerator (3 literals packed in rs1, variable assignment in rs2)
-    // Each 10-bit literal in rs1[29:0]: bit[9] = negated, bits[5:0] = var index
-    function automatic logic eval_3sat(input logic [63:0] clause, input logic [63:0] assign_vec);
-        logic [9:0] l0, l1, l2;
+    // Packed 21-bit active literal descriptor: {neg2, var2[5:0], neg1, var1[5:0], neg0, var0[5:0]}
+    wire [20:0] sat3_packed = {
+        regs[rs1][29], regs[rs1][25:20],
+        regs[rs1][19], regs[rs1][15:10],
+        regs[rs1][9],  regs[rs1][5:0]
+    };
+
+    // 3SAT Clause Hardware Accelerator (3 literals in clause_packed, variable assignment in rs2)
+    function automatic logic eval_3sat(input logic [20:0] clause_packed, input logic [63:0] assign_vec);
         logic v0, v1, v2;
         begin
-            l0 = clause[9:0];
-            l1 = clause[19:10];
-            l2 = clause[29:20];
-            v0 = assign_vec[l0[5:0]] ^ l0[9];
-            v1 = assign_vec[l1[5:0]] ^ l1[9];
-            v2 = assign_vec[l2[5:0]] ^ l2[9];
+            v0 = assign_vec[clause_packed[5:0]]   ^ clause_packed[6];
+            v1 = assign_vec[clause_packed[12:7]]  ^ clause_packed[13];
+            v2 = assign_vec[clause_packed[19:14]] ^ clause_packed[20];
             eval_3sat = v0 | v1 | v2;
         end
     endfunction
@@ -77,14 +82,14 @@ module boner_core #(
                 end
                 OP_REG: begin
                     if (funct3 == 3'b000 && rd != 5'd0)
-                        regs[rd] <= (funct7[5]) ? (regs[rs1] - regs[rs2]) : (regs[rs1] + regs[rs2]);
+                        regs[rd] <= funct7_sub ? (regs[rs1] - regs[rs2]) : (regs[rs1] + regs[rs2]);
                     pc <= pc + 64'd4;
                 end
                 OP_BRIANS: begin
                     if (rd != 5'd0) begin
                         case (funct3)
-                            3'b000: regs[rd] <= {63'd0, eval_3sat(regs[rs1], regs[rs2])}; // SAT3_EVAL
-                            3'b001: regs[rd] <= bdb_delta_pack(regs[rs1], regs[rs2]);       // BDB_PACK
+                            3'b000: regs[rd] <= {63'd0, eval_3sat(sat3_packed, regs[rs2])}; // SAT3_EVAL
+                            3'b001: regs[rd] <= bdb_delta_pack(regs[rs1], regs[rs2]);      // BDB_PACK
                             default: regs[rd] <= 64'd0;
                         endcase
                     end
