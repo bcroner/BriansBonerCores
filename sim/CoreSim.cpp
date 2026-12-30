@@ -9,6 +9,7 @@ BonerCore::BonerCore(uint32_t id) : id_(id) {
 void BonerCore::reset() {
     pc_ = 0;
     regs_.fill(0);
+    for (auto& v : vregs_) v.fill(0);
     halted_ = true;
     stats_ = CoreStats{};
 }
@@ -20,6 +21,13 @@ void BonerCore::load_program(const std::vector<uint32_t>& prog, WorkloadType wty
     halted_ = prog.empty();
 }
 
+uint32_t BonerCore::pack_3sat_clause(uint8_t v0, bool n0, uint8_t v1, bool n1, uint8_t v2, bool n2) {
+    uint32_t l0 = (v0 & 0x3F) | (n0 ? 0x200 : 0);
+    uint32_t l1 = (v1 & 0x3F) | (n1 ? 0x200 : 0);
+    uint32_t l2 = (v2 & 0x3F) | (n2 ? 0x200 : 0);
+    return l0 | (l1 << 10) | (l2 << 20);
+}
+
 uint64_t BonerCore::eval_3sat_hw(uint64_t clause, uint64_t assignment) {
     for (int i = 0; i < 3; ++i) {
         uint16_t lit = (clause >> (i * 10)) & 0x3FF;
@@ -29,6 +37,18 @@ uint64_t BonerCore::eval_3sat_hw(uint64_t clause, uint64_t assignment) {
         if (val) return 1;
     }
     return 0;
+}
+
+uint64_t BonerCore::eval_3sat_v8_hw(const VReg256& clauses, uint64_t assignment) {
+    uint64_t mask = 0;
+    for (int lane = 0; lane < 8; ++lane) {
+        uint64_t word = clauses[lane / 2];
+        uint32_t clause32 = static_cast<uint32_t>((word >> ((lane % 2) * 32)) & 0xFFFFFFFFULL);
+        if (eval_3sat_hw(clause32, assignment)) {
+            mask |= (1ULL << lane);
+        }
+    }
+    return mask;
 }
 
 uint64_t BonerCore::bdb_delta_pack_hw(uint64_t curr, uint64_t prev) {
@@ -46,6 +66,7 @@ void BonerCore::step_cycle() {
     if (halted_) return;
     stats_.cycles++;
     regs_[0] = 0;
+    vregs_[0].fill(0);
 
     size_t idx = pc_ / 4;
     if (idx >= imem_.size()) {
@@ -77,6 +98,9 @@ void BonerCore::step_cycle() {
             } else if (funct3 == 0x1) {
                 if (rd != 0) regs_[rd] = bdb_delta_pack_hw(regs_[rs1], regs_[rs2]);
                 stats_.bdb_bytes_packed += 8;
+            } else if (funct3 == 0x2) {
+                if (rd != 0) regs_[rd] = eval_3sat_v8_hw(vregs_[rs1], regs_[rs2]);
+                stats_.sat3_clauses_eval += 8;
             }
             pc_ += 4;
             break;
@@ -104,6 +128,10 @@ uint32_t BonerCore::encode_sat3_eval(uint8_t rd, uint8_t rs1, uint8_t rs2) {
 
 uint32_t BonerCore::encode_bdb_pack(uint8_t rd, uint8_t rs1, uint8_t rs2) {
     return (rs2 << 20) | (rs1 << 15) | (0x1 << 12) | (rd << 7) | 0x0B;
+}
+
+uint32_t BonerCore::encode_sat3_eval_v8(uint8_t rd, uint8_t vs1, uint8_t rs2) {
+    return (rs2 << 20) | (vs1 << 15) | (0x2 << 12) | (rd << 7) | 0x0B;
 }
 
 uint32_t BonerCore::encode_ebreak() {

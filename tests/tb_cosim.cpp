@@ -14,6 +14,7 @@ struct CosimTestCase {
     WorkloadType wtype;
     std::vector<uint32_t> prog;
     std::vector<std::pair<uint8_t, uint64_t>> init_regs;
+    std::vector<std::pair<uint8_t, VReg256>> init_vregs;
 };
 
 static void tick_rtl(Vboner_core* dut) {
@@ -27,7 +28,6 @@ static void run_cosim_case(const CosimTestCase& tc) {
     Vboner_core dut;
     BonerCore ref(0);
 
-    // 1. Assert async reset on RTL
     dut.clk = 0;
     dut.rst_n = 0;
     dut.irq_sched = 0;
@@ -35,20 +35,27 @@ static void run_cosim_case(const CosimTestCase& tc) {
     dut.rst_n = 1;
     dut.eval();
 
-    // 2. Load instruction memory and initial registers into both RTL and C++ model
     ref.reset();
     for (size_t i = 0; i < 256; ++i) {
         dut.rootp->boner_core__DOT__imem[i] = (i < tc.prog.size()) ? tc.prog[i] : BonerCore::encode_ebreak();
     }
     for (const auto& [r_idx, val] : tc.init_regs) {
-        if (r_idx != 0 && r_idx < 32) {
-            dut.rootp->boner_core__DOT__regs[r_idx] = val;
+        if ((r_idx & 31) != 0) {
+            dut.rootp->boner_core__DOT__regs[r_idx & 31] = val;
             ref.set_reg(r_idx, val);
+        }
+    }
+    for (const auto& [v_idx, vval] : tc.init_vregs) {
+        if ((v_idx & 31) != 0) {
+            for (int w = 0; w < 4; ++w) {
+                dut.rootp->boner_core__DOT__vregs[v_idx & 31][w * 2]     = static_cast<uint32_t>(vval[w] & 0xFFFFFFFFULL);
+                dut.rootp->boner_core__DOT__vregs[v_idx & 31][w * 2 + 1] = static_cast<uint32_t>(vval[w] >> 32);
+            }
+            ref.set_vreg(v_idx, vval);
         }
     }
     ref.load_program(tc.prog, tc.wtype);
 
-    // 3. Step cycle-for-cycle and compare state after every rising edge
     uint64_t step = 0;
     while (!ref.is_halted() || !dut.halted) {
         if (step++ > 1000) {
@@ -90,7 +97,23 @@ static void run_cosim_case(const CosimTestCase& tc) {
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
 
-    uint64_t clause = (0) | ((0x200 | 1) << 10) | (2 << 20);
+    uint64_t clause = BonerCore::pack_3sat_clause(0, false, 1, true, 2, false);
+    uint32_t c_sat   = BonerCore::pack_3sat_clause(0, false, 1, false, 2, false);
+    uint32_t c_unsat = BonerCore::pack_3sat_clause(0, true,  1, true,  2, true);
+
+    VReg256 v_all_sat = {
+        (static_cast<uint64_t>(c_sat) << 32) | c_sat,
+        (static_cast<uint64_t>(c_sat) << 32) | c_sat,
+        (static_cast<uint64_t>(c_sat) << 32) | c_sat,
+        (static_cast<uint64_t>(c_sat) << 32) | c_sat
+    };
+
+    VReg256 v_mixed = {
+        (static_cast<uint64_t>(c_sat) << 32) | c_unsat,
+        (static_cast<uint64_t>(c_sat) << 32) | c_unsat,
+        (static_cast<uint64_t>(c_sat) << 32) | c_unsat,
+        (static_cast<uint64_t>(c_sat) << 32) | c_unsat
+    };
 
     std::vector<CosimTestCase> suite = {
         {
@@ -102,7 +125,7 @@ int main(int argc, char** argv) {
                 BonerCore::encode_add(10, 1, 2),
                 BonerCore::encode_ebreak()
             },
-            {}
+            {}, {}
         },
         {
             "3SAT_ClauseSolver_SAT",
@@ -111,7 +134,7 @@ int main(int argc, char** argv) {
                 BonerCore::encode_sat3_eval(10, 1, 2),
                 BonerCore::encode_ebreak()
             },
-            {{1, clause}, {2, 0b000}}
+            {{1, clause}, {2, 0b000}}, {}
         },
         {
             "3SAT_ClauseSolver_UNSAT",
@@ -120,7 +143,25 @@ int main(int argc, char** argv) {
                 BonerCore::encode_sat3_eval(10, 1, 2),
                 BonerCore::encode_ebreak()
             },
-            {{1, clause}, {2, 0b010}}
+            {{1, clause}, {2, 0b010}}, {}
+        },
+        {
+            "3SAT_SIMD8_AllSAT_0xFF",
+            WorkloadType::Sat3Logic,
+            {
+                BonerCore::encode_sat3_eval_v8(10, 1, 2),
+                BonerCore::encode_ebreak()
+            },
+            {{2, 0b111}}, {{1, v_all_sat}}
+        },
+        {
+            "3SAT_SIMD8_Mixed_0xAA",
+            WorkloadType::Sat3Logic,
+            {
+                BonerCore::encode_sat3_eval_v8(10, 1, 2),
+                BonerCore::encode_ebreak()
+            },
+            {{2, 0b111}}, {{1, v_mixed}}
         },
         {
             "BriansDB_DeltaPack",
@@ -129,7 +170,7 @@ int main(int argc, char** argv) {
                 BonerCore::encode_bdb_pack(10, 1, 2),
                 BonerCore::encode_ebreak()
             },
-            {{1, 0x0040003000200010ULL}, {2, 0x003F002E001D000CULL}}
+            {{1, 0x0040003000200010ULL}, {2, 0x003F002E001D000CULL}}, {}
         }
     };
 

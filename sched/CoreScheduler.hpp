@@ -13,6 +13,7 @@ struct SchedTask {
     WorkloadType type;
     std::vector<uint32_t> bytecode;
     std::vector<std::pair<uint8_t, uint64_t>> init_regs;
+    std::vector<std::pair<uint8_t, VReg256>> init_vregs;
     uint8_t priority;
 };
 

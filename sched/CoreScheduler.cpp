@@ -28,6 +28,9 @@ void CoreScheduler::tick_cluster() {
             for (const auto& [reg_idx, val] : next.init_regs) {
                 cores_[i]->set_reg(reg_idx, val);
             }
+            for (const auto& [vreg_idx, vval] : next.init_vregs) {
+                cores_[i]->set_vreg(vreg_idx, vval);
+            }
             active_task_names_[i] = next.name;
             cores_[i]->load_program(next.bytecode, next.type);
         }
