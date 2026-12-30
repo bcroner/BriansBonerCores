@@ -1,0 +1,14 @@
+{
+  "DESIGN_NAME": "boner_omnibus_mmio",
+  "VERILOG_FILES": [
+    "dir::../rtl/boner_core.sv",
+    "dir::../rtl/boner_dma_2sat.sv",
+    "dir::../rtl/boner_cluster.sv",
+    "dir::../rtl/boner_omnibus_mmio.sv"
+  ],
+  "CLOCK_PORT": "aclk",
+  "CLOCK_PERIOD": 4.0,
+  "FP_SIZING": "relative",
+  "FP_CORE_UTIL": 45,
+  "PL_TARGET_DENSITY": 0.50
+}

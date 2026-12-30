@@ -71,6 +71,23 @@ int main(int argc, char** argv) {
     assert((st & 0x1F) == 0x1F); // All 4 cores halted + snoop_sticky set
     assert(c0_r10 == 42 && snp_lo == 0x18);
 
+    // Stream 8 packed getfactors 2SAT edges into DMA SRAM via AXI4-Lite (0x60/0x64) & trigger DMA burst to v6
+    axi_write(&dut, 0x60, 0);
+    for (uint32_t i = 0; i < 8; ++i) {
+        axi_write(&dut, 0x64, BonerCore::pack_2sat_edge(uint8_t(2 + i), true, uint8_t(10 + i), false));
+    }
+    axi_write(&dut, 0x50, 0x0000);           // DMA_BASE_ADDR = 0
+    axi_write(&dut, 0x54, (6u << 16) | 8u);  // vreg_base = v6, edge_count = 8
+    axi_write(&dut, 0x58, 0x00000001);       // DMA_CTRL = start
+    uint32_t dma_st = 0;
+    for (int i = 0; i < 50; ++i) {
+        dma_st = axi_read(&dut, 0x5C);
+        if (dma_st & 0x2) break;
+    }
+    uint32_t lane0 = axi_read(&dut, 0x70);
+    assert((dma_st & 0x2) && ((dma_st >> 16) == 8));
+    assert(lane0 == BonerCore::pack_2sat_edge(2, true, 10, false));
+
     std::cout << "[PASS] BriansOmnibus AXI4-Lite MMIO Wrapper | STATUS=0x" << std::hex << st
               << " | Core0_x10=" << std::dec << c0_r10 << " | SnoopAddr=0x" << std::hex << snp_lo << std::dec << "\n";
     return 0;

@@ -34,7 +34,7 @@ mmio:
 	@which verilator > /dev/null || brew install verilator
 	verilator -Wall -Wno-UNUSEDSIGNAL --cc --exe --build -j 0 --top-module boner_omnibus_mmio \
 		-CFLAGS "-std=c++20 -O3 -I$(CURDIR)/sim" \
-		rtl/boner_core.sv rtl/boner_cluster.sv rtl/boner_omnibus_mmio.sv sim/CoreSim.cpp tests/tb_mmio.cpp \
+		rtl/boner_core.sv rtl/boner_dma_2sat.sv rtl/boner_cluster.sv rtl/boner_omnibus_mmio.sv sim/CoreSim.cpp tests/tb_mmio.cpp \
 		-o Vboner_omnibus_mmio
 	./obj_dir/Vboner_omnibus_mmio
 
@@ -45,3 +45,7 @@ dma:
 		rtl/boner_dma_2sat.sv sim/CoreSim.cpp tests/tb_dma.cpp \
 		-o Vboner_dma_2sat
 	./obj_dir/Vboner_dma_2sat
+
+synth:
+	@which yosys > /dev/null || brew install yosys
+	yosys -s synth/run_yosys.ys

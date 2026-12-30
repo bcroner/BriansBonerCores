@@ -1,0 +1,14 @@
+# Yosys Synthesis & Gate-Count / Area Estimation for BriansBonerCores SoC Top
+read_verilog -sv rtl/boner_core.sv
+read_verilog -sv rtl/boner_dma_2sat.sv
+read_verilog -sv rtl/boner_cluster.sv
+read_verilog -sv rtl/boner_omnibus_mmio.sv
+
+hierarchy -check -top boner_omnibus_mmio
+proc; opt; fsm; opt; memory; opt
+techmap; opt
+abc -g AND,NAND,OR,NOR,XOR,XNOR,MUX
+opt_clean -purge
+
+tee -o synth/boner_omnibus_mmio_stats.txt stat
+write_verilog -noattr synth/boner_omnibus_mmio_netlist.v
