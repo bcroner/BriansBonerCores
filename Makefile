@@ -29,3 +29,11 @@ cluster:
 
 clean:
 	rm -rf build obj_dir
+
+mmio:
+	@which verilator > /dev/null || brew install verilator
+	verilator -Wall -Wno-UNUSEDSIGNAL --cc --exe --build -j 0 --top-module boner_omnibus_mmio \
+		-CFLAGS "-std=c++20 -O3 -I$(CURDIR)/sim" \
+		rtl/boner_core.sv rtl/boner_cluster.sv rtl/boner_omnibus_mmio.sv sim/CoreSim.cpp tests/tb_mmio.cpp \
+		-o Vboner_omnibus_mmio
+	./obj_dir/Vboner_omnibus_mmio

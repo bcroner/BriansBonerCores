@@ -21,3 +21,5 @@ jobs:
         run: make cosim
       - name: Run 4-Core Coherent Cluster Arbitration & Snoop Verification
         run: make cluster
+      - name: Run BriansOmnibus AXI4-Lite Host MMIO Verification
+        run: make mmio
