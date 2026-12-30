@@ -32,8 +32,8 @@ int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     Vboner_cluster dut;
 
-    dut.clk = 0; dut.rst_n = 0; dut.irq_sched = 0; dut.l1_req_valid = 0; dut.l1_req_we = 0;
-    for (int i = 0; i < 4; ++i) { dut.l1_req_addr[i] = 0; dut.l1_req_wdata[i] = 0; }
+    dut.clk = 0; dut.rst_n = 0; dut.irq_sched = 0; dut.dma_vreg_we = 0; dut.dma_core_mask = 0; dut.dma_vreg_idx = 0; dut.l1_req_valid = 0; dut.l1_req_we = 0;
+    for (int w = 0; w < 8; ++w) { dut.l1_req_addr_flat[w] = 0; dut.l1_req_wdata_flat[w] = 0; }
     dut.eval();
     dut.rst_n = 1;
     dut.eval();
@@ -48,8 +48,8 @@ int main(int argc, char** argv) {
     dut.l1_req_valid = 0b1111;
     dut.l1_req_we    = 0b1111;
     for (int i = 0; i < 4; ++i) {
-        dut.l1_req_addr[i]  = static_cast<uint64_t>(i * 8);
-        dut.l1_req_wdata[i] = 0xCAFE0000ULL + i;
+        dut.l1_req_addr_flat[i * 2]  = uint32_t(i * 8);
+        dut.l1_req_wdata_flat[i * 2] = 0xCAFE0000U + i;
     }
 
     uint8_t expected_grants[4] = {0b0001, 0b0010, 0b0100, 0b1000};
@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
 
     while (dut.core_halted != 0b1111) tick(&dut);
 
-    assert(dut.core_r10[0] == 42 && dut.core_r10[1] == 101 && dut.core_r10[2] == 202 && dut.core_r10[3] == 303);
+    assert(dut.core_r10_flat[0] == 42 && dut.core_r10_flat[2] == 101 && dut.core_r10_flat[4] == 202 && dut.core_r10_flat[6] == 303);
     assert(dut.rootp->boner_cluster__DOT__shared_l1[3] == 0xCAFE0003ULL);
 
     std::cout << "[PASS] 4-Core Coherent Cluster | RR Arbiter (0->1->2->3) + Snoops + 4-Core Execution verified!\n";

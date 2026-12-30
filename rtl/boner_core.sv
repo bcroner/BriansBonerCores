@@ -6,6 +6,9 @@ module boner_core #(
     input  logic        clk,
     input  logic        rst_n,
     input  logic        irq_sched,
+    input  logic         ext_vreg_we,
+    input  logic [4:0]   ext_vreg_idx,
+    input  logic [255:0] ext_vreg_wdata,
     output logic [31:0] core_id_out,
     output logic [63:0] cycle_count,
     output logic [63:0] debug_r10,
@@ -128,7 +131,9 @@ module boner_core #(
             mtvec <= 64'h0000_0000_0000_03C0;
             cycle_count <= 64'd0; halted <= 1'b0;
             for (i = 0; i < 32; i = i + 1) begin regs[i] <= 64'd0; vregs[i] <= 256'd0; end
-        end else if (!halted) begin
+        end else begin
+            if (ext_vreg_we && ext_vreg_idx != 5'd0) vregs[ext_vreg_idx] <= ext_vreg_wdata;
+            if (!halted) begin
             cycle_count <= cycle_count + 64'd1;
             regs[0] <= 64'd0; vregs[0] <= 256'd0;
             if (irq_sched) begin
@@ -192,6 +197,7 @@ module boner_core #(
                     end
                     default: pc <= pc + 64'd4;
                 endcase
+            end
             end
         end
     end

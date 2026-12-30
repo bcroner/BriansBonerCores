@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
 
     Vboner_core dut;
     BonerCore ref(0);
-    dut.clk = 0; dut.rst_n = 0; dut.irq_sched = 0; dut.eval();
+    dut.clk = 0; dut.rst_n = 0; dut.irq_sched = 0; dut.ext_vreg_we = 0; dut.ext_vreg_idx = 0; dut.eval();
     dut.rst_n = 1; dut.eval();
 
     ref.reset();

@@ -1,0 +1,193 @@
+
+16. Printing statistics.
+
+=== $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000001 ===
+
+        +----------Local Count, excluding submodules.
+        | 
+       74 wires
+      616 wire bits
+       10 public wires
+      426 public wire bits
+       10 ports
+      426 port bits
+      191 cells
+       61   $_AND_
+       64   $_DFFE_PN0N_
+        1   $_DFF_PN0_
+        1   $_NAND_
+        1   $_NOT_
+        1   $_XNOR_
+       62   $_XOR_
+
+=== $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000010 ===
+
+        +----------Local Count, excluding submodules.
+        | 
+       74 wires
+      616 wire bits
+       10 public wires
+      426 public wire bits
+       10 ports
+      426 port bits
+      191 cells
+       61   $_AND_
+       64   $_DFFE_PN0N_
+        1   $_DFF_PN0_
+        1   $_NAND_
+        1   $_NOT_
+        1   $_XNOR_
+       62   $_XOR_
+
+=== $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000011 ===
+
+        +----------Local Count, excluding submodules.
+        | 
+       74 wires
+      616 wire bits
+       10 public wires
+      426 public wire bits
+       10 ports
+      426 port bits
+      191 cells
+       61   $_AND_
+       64   $_DFFE_PN0N_
+        1   $_DFF_PN0_
+        1   $_NAND_
+        1   $_NOT_
+        1   $_XNOR_
+       62   $_XOR_
+
+=== boner_omnibus_mmio ===
+
+        +----------Local Count, excluding submodules.
+        | 
+    18538 wires
+    27762 wire bits
+      307 public wires
+     9493 public wire bits
+       19 ports
+      100 port bits
+    26777 cells
+    13040   $_AND_
+      283   $_DFFE_PN0P_
+        2   $_DFFE_PN1P_
+     8224   $_DFFE_PP_
+        4   $_DFF_PN0_
+      205   $_NAND_
+     4808   $_NOR_
+       38   $_NOT_
+      173   $_OR_
+        2 submodules
+        1   $paramod\boner_cluster\NUM_CORES=s32'00000000000000000000000000000100
+        1   boner_dma_2sat
+
+=== $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000000 ===
+
+        +----------Local Count, excluding submodules.
+        | 
+       74 wires
+      616 wire bits
+       10 public wires
+      426 public wire bits
+       10 ports
+      426 port bits
+      191 cells
+       61   $_AND_
+       64   $_DFFE_PN0N_
+        1   $_DFF_PN0_
+        1   $_NAND_
+        1   $_NOT_
+        1   $_XNOR_
+       62   $_XOR_
+
+=== boner_dma_2sat ===
+
+        +----------Local Count, excluding submodules.
+        | 
+     1358 wires
+     2392 wire bits
+       20 public wires
+      651 public wire bits
+       15 ports
+      369 port bits
+     2227 cells
+     1095   $_AND_
+      574   $_DFFE_PN0P_
+        1   $_DFFE_PN1P_
+        2   $_DFF_PN0_
+      148   $_NAND_
+       56   $_NOR_
+       13   $_NOT_
+      315   $_OR_
+       17   $_XNOR_
+        6   $_XOR_
+
+=== $paramod\boner_cluster\NUM_CORES=s32'00000000000000000000000000000100 ===
+
+        +----------Local Count, excluding submodules.
+        | 
+    34367 wires
+    52238 wire bits
+      286 public wires
+    18086 public wire bits
+       17 ports
+     1185 port bits
+    50797 cells
+    25167   $_AND_
+    16514   $_DFFE_PN0P_
+        1   $_DFF_PN0_
+      397   $_MUX_
+       72   $_NAND_
+     8577   $_NOR_
+       16   $_NOT_
+       50   $_OR_
+        1   $_XNOR_
+        2   $_XOR_
+        4 submodules
+        1   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000000
+        1   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000001
+        1   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000010
+        1   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000011
+
+=== design hierarchy ===
+
+        +----------Count including submodules.
+        | 
+    80565 boner_omnibus_mmio
+    50797 $paramod\boner_cluster\NUM_CORES=s32'00000000000000000000000000000100
+      191   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000000
+      191   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000001
+      191   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000010
+      191   $paramod\boner_core\CORE_ID=s32'00000000000000000000000000000011
+     2227 boner_dma_2sat
+
+        +----------Count including submodules.
+        | 
+    54559 wires
+    84856 wire bits
+      653 public wires
+    29934 public wire bits
+       91 ports
+     3358 port bits
+        - memories
+        - memory bits
+        - processes
+    80565 cells
+    39546   $_AND_
+      256   $_DFFE_PN0N_
+    17371   $_DFFE_PN0P_
+        3   $_DFFE_PN1P_
+     8224   $_DFFE_PP_
+       11   $_DFF_PN0_
+      397   $_MUX_
+      429   $_NAND_
+    13441   $_NOR_
+       71   $_NOT_
+      538   $_OR_
+       22   $_XNOR_
+      256   $_XOR_
+        2 submodules
+        1   $paramod\boner_cluster\NUM_CORES=s32'00000000000000000000000000000100
+        1   boner_dma_2sat
+

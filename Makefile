@@ -1,4 +1,4 @@
-.PHONY: all sim rtl cosim cluster clean
+.PHONY: all sim rtl cosim cluster mmio dma synth clean
 
 all: sim
 

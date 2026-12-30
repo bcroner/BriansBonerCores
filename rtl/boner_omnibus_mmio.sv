@@ -24,7 +24,7 @@ module boner_omnibus_mmio (
     wire _unused_wstrb = &{1'b0, s_axi_wstrb};
 
     logic        soft_rst_n, snoop_sticky, host_l1_we_pulse;
-    logic [3:0]  irq_reg;
+    logic [3:0]  irq_reg, dma_core_mask;
     logic [63:0] last_snoop_addr;
     logic [31:0] host_l1_addr_lo, host_l1_wdata_lo, host_l1_wdata_hi;
 
@@ -62,26 +62,27 @@ module boner_omnibus_mmio (
         .vreg_wr_data      (vreg_wr_data)
     );
 
-    logic [3:0]  l1_req_valid, l1_req_we, l1_req_grant, core_halted;
-    logic [63:0] l1_req_addr [0:3], l1_req_wdata [0:3], core_r10 [0:3];
-    logic [63:0] l1_rdata, snoop_addr;
-    logic        snoop_valid;
+    logic [3:0]   l1_req_valid, l1_req_we, l1_req_grant, core_halted;
+    logic [255:0] l1_req_addr_flat, l1_req_wdata_flat, core_r10_flat;
+    logic [63:0]  l1_rdata, snoop_addr;
+    logic         snoop_valid;
 
     always_comb begin
-        l1_req_valid = {3'b000, host_l1_we_pulse};
-        l1_req_we    = {3'b000, host_l1_we_pulse};
-        for (int i = 0; i < 4; i++) begin l1_req_addr[i] = 64'd0; l1_req_wdata[i] = 64'd0; end
-        l1_req_addr[0]  = {32'd0, host_l1_addr_lo};
-        l1_req_wdata[0] = {host_l1_wdata_hi, host_l1_wdata_lo};
+        l1_req_valid      = {3'b000, host_l1_we_pulse};
+        l1_req_we         = {3'b000, host_l1_we_pulse};
+        l1_req_addr_flat  = {192'd0, 32'd0, host_l1_addr_lo};
+        l1_req_wdata_flat = {192'd0, host_l1_wdata_hi, host_l1_wdata_lo};
     end
 
     boner_cluster #(.NUM_CORES(4)) u_cluster (
         .clk(aclk), .rst_n(aresetn & soft_rst_n), .irq_sched(irq_reg),
+        .dma_vreg_we(vreg_wr_en), .dma_core_mask(dma_core_mask),
+        .dma_vreg_idx(vreg_wr_idx), .dma_vreg_data(vreg_wr_data),
         .l1_req_valid(l1_req_valid), .l1_req_we(l1_req_we),
-        .l1_req_addr(l1_req_addr), .l1_req_wdata(l1_req_wdata),
+        .l1_req_addr_flat(l1_req_addr_flat), .l1_req_wdata_flat(l1_req_wdata_flat),
         .l1_req_grant(l1_req_grant), .l1_rdata(l1_rdata),
         .snoop_valid(snoop_valid), .snoop_addr(snoop_addr),
-        .core_r10(core_r10), .core_halted(core_halted)
+        .core_r10_flat(core_r10_flat), .core_halted(core_halted)
     );
 
     wire aw_fire = s_axi_awvalid && s_axi_wvalid && !s_axi_bvalid;
@@ -92,7 +93,7 @@ module boner_omnibus_mmio (
             soft_rst_n <= 1'b0; irq_reg <= 4'b0; snoop_sticky <= 1'b0; last_snoop_addr <= 64'd0;
             host_l1_addr_lo <= 32'd0; host_l1_wdata_lo <= 32'd0; host_l1_wdata_hi <= 32'd0;
             host_l1_we_pulse <= 1'b0; dma_sram_widx <= 8'd0; dma_base_addr <= 16'd0;
-            dma_edge_count <= 16'd0; dma_dst_vreg_base <= 5'd1; dma_start_pulse <= 1'b0;
+            dma_edge_count <= 16'd0; dma_dst_vreg_base <= 5'd1; dma_core_mask <= 4'b0001; dma_start_pulse <= 1'b0;
             dma_done_sticky <= 1'b0; last_vreg_idx <= 5'd0; last_vreg_data <= 256'd0;
             s_axi_bvalid <= 1'b0;
         end else begin
@@ -111,7 +112,7 @@ module boner_omnibus_mmio (
                     8'h38: host_l1_wdata_hi <= s_axi_wdata;
                     8'h3C: host_l1_we_pulse <= s_axi_wdata[0];
                     8'h50: dma_base_addr    <= s_axi_wdata[15:0];
-                    8'h54: begin dma_edge_count <= s_axi_wdata[15:0]; dma_dst_vreg_base <= s_axi_wdata[20:16]; end
+                    8'h54: begin dma_edge_count <= s_axi_wdata[15:0]; dma_dst_vreg_base <= s_axi_wdata[20:16]; dma_core_mask <= (s_axi_wdata[27:24] == 4'd0) ? 4'b0001 : s_axi_wdata[27:24]; end
                     8'h58: dma_start_pulse  <= s_axi_wdata[0];
                     8'h5C: if (s_axi_wdata[1]) dma_done_sticky <= 1'b0;
                     8'h60: dma_sram_widx    <= s_axi_wdata[7:0];
@@ -134,7 +135,7 @@ module boner_omnibus_mmio (
                     8'h00: s_axi_rdata <= {20'd0, irq_reg, 7'd0, soft_rst_n};
                     8'h04: s_axi_rdata <= {20'd0, l1_req_grant, 3'd0, snoop_sticky, core_halted};
                     8'h08: s_axi_rdata <= last_snoop_addr[31:0];
-                    8'h10: s_axi_rdata <= core_r10[0][31:0];
+                    8'h10: s_axi_rdata <= core_r10_flat[31:0];
                     8'h5C: s_axi_rdata <= {edges_streamed, 9'd0, last_vreg_idx, dma_done_sticky, dma_busy};
                     8'h70: s_axi_rdata <= last_vreg_data[31:0];
                     8'h74: s_axi_rdata <= last_vreg_data[63:32];

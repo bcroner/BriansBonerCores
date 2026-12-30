@@ -87,6 +87,7 @@ int main(int argc, char** argv) {
     uint32_t lane0 = axi_read(&dut, 0x70);
     assert((dma_st & 0x2) && ((dma_st >> 16) == 8));
     assert(lane0 == BonerCore::pack_2sat_edge(2, true, 10, false));
+    assert(r->boner_omnibus_mmio__DOT__u_cluster__DOT__gen_cluster_cores__BRA__0__KET____DOT__u_core__DOT__vregs[6][0] == lane0);
 
     std::cout << "[PASS] BriansOmnibus AXI4-Lite MMIO Wrapper | STATUS=0x" << std::hex << st
               << " | Core0_x10=" << std::dec << c0_r10 << " | SnoopAddr=0x" << std::hex << snp_lo << std::dec << "\n";
