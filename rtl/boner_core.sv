@@ -67,6 +67,43 @@ module boner_core #(
         end
     endgenerate
 
+    // getfactors 8-Wide Parallel 2SAT Implication Propagator (IMP2_STEP_V8)
+    wire [4:0]  rs2_hi     = rs2 + 5'd1;
+    wire [4:0]  rd_hi      = rd  + 5'd1;
+    wire [63:0] cur_trues  = regs[rs2];
+    wire [63:0] cur_falses = regs[rs2_hi];
+    logic [63:0] next_trues, next_falses;
+    always_comb begin
+        next_trues  = cur_trues;
+        next_falses = cur_falses;
+        for (int k = 0; k < 8; k++) begin
+            logic        src_t, dst_t, active;
+            logic [5:0]  src_v, dst_v;
+            src_v     = vregs[rs1][k*32 +: 6];
+            src_t     = vregs[rs1][k*32 + 6];
+            dst_v     = vregs[rs1][k*32 + 8 +: 6];
+            dst_t     = vregs[rs1][k*32 + 14];
+            active    = (src_v >= 6'd2) && (dst_v >= 6'd2) &&
+                        (src_t ? cur_trues[src_v] : cur_falses[src_v]);
+            if (active) begin
+                if (dst_t) next_trues[dst_v]  = 1'b1;
+                else       next_falses[dst_v] = 1'b1;
+            end
+        end
+    end
+
+    // getfactors Single-Cycle Z Carry-Increment & Lower-Bit Clear (Z_CARRY_ADV)
+    wire [5:0]  ix_in      = regs[rs2][5:0];
+    wire [63:0] z_cleared  = regs[rs1] & (~64'd0 << ix_in);
+    wire [63:0] z_advanced = z_cleared + (64'd1 << ix_in);
+    logic [63:0] ix_advanced;
+    always_comb begin
+        ix_advanced = 64'd64;
+        for (int b = 63; b >= 0; b--) begin
+            if (z_advanced[b]) ix_advanced = 64'(b);
+        end
+    end
+
     function automatic logic [63:0] bdb_delta_pack(input logic [63:0] curr, input logic [63:0] prev);
         bdb_delta_pack = {
             curr[63:48] - prev[63:48], curr[47:32] - prev[47:32],
@@ -115,22 +152,28 @@ module boner_core #(
                             pc <= pc + 64'd4;
                     end
                     OP_BRIANS: begin
-                        if (funct3 == 3'b011) begin
-                            if (rd != 5'd0)
+                        case (funct3)
+                            3'b000: if (rd != 5'd0) regs[rd] <= {63'd0, eval_3sat(sat3_packed, regs[rs2])};
+                            3'b001: if (rd != 5'd0) regs[rd] <= bdb_delta_pack(regs[rs1], regs[rs2]);
+                            3'b010: if (rd != 5'd0) regs[rd] <= {56'd0, sat3_v8_mask};
+                            3'b011: if (rd != 5'd0)
                                 vregs[rd] <= {
                                     dmem[vload_widx + 8'd7], dmem[vload_widx + 8'd6],
                                     dmem[vload_widx + 8'd5], dmem[vload_widx + 8'd4],
                                     dmem[vload_widx + 8'd3], dmem[vload_widx + 8'd2],
                                     dmem[vload_widx + 8'd1], dmem[vload_widx + 8'd0]
                                 };
-                        end else if (rd != 5'd0) begin
-                            case (funct3)
-                                3'b000: regs[rd] <= {63'd0, eval_3sat(sat3_packed, regs[rs2])};
-                                3'b001: regs[rd] <= bdb_delta_pack(regs[rs1], regs[rs2]);
-                                3'b010: regs[rd] <= {56'd0, sat3_v8_mask};
-                                default: regs[rd] <= 64'd0;
-                            endcase
-                        end
+                            3'b100: begin // IMP2_STEP_V8
+                                if (rd != 5'd0)    regs[rd]    <= next_trues;
+                                if (rd_hi != 5'd0) regs[rd_hi] <= next_falses;
+                                regs[31] <= {63'd0, |(next_trues & next_falses)};
+                            end
+                            3'b101: begin // Z_CARRY_ADV
+                                if (rd != 5'd0)    regs[rd]    <= z_advanced;
+                                if (rd_hi != 5'd0) regs[rd_hi] <= ix_advanced;
+                            end
+                            default: ;
+                        endcase
                         pc <= pc + 64'd4;
                     end
                     OP_SYSTEM: begin

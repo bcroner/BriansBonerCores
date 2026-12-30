@@ -73,6 +73,9 @@ public:
     static uint32_t encode_bdb_pack(uint8_t rd, uint8_t rs1, uint8_t rs2);
     static uint32_t encode_sat3_eval_v8(uint8_t rd, uint8_t vs1, uint8_t rs2);
     static uint32_t encode_vload_3sat(uint8_t vd, uint8_t rs1, int16_t imm);
+    static uint32_t encode_imp2_step_v8(uint8_t rd, uint8_t vs1, uint8_t rs2);
+    static uint32_t encode_z_carry_adv(uint8_t rd, uint8_t rs1, uint8_t rs2);
+    static uint32_t pack_2sat_edge(uint8_t src_v, bool src_t, uint8_t dst_v, bool dst_t);
     static uint32_t encode_csrrw(uint8_t rd, uint16_t csr, uint8_t rs1);
     static uint32_t encode_mret();
     static uint32_t encode_ebreak();
