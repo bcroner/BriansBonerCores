@@ -1,4 +1,4 @@
-.PHONY: all sim rtl cosim clean
+.PHONY: all sim rtl cosim cluster clean
 
 all: sim
 
@@ -9,7 +9,7 @@ sim:
 
 rtl:
 	@which verilator > /dev/null || brew install verilator
-	verilator --lint-only -Wall rtl/boner_core.sv
+	verilator --lint-only -Wall rtl/boner_core.sv rtl/boner_cluster.sv
 
 cosim:
 	@which verilator > /dev/null || brew install verilator
@@ -18,6 +18,14 @@ cosim:
 		rtl/boner_core.sv sim/CoreSim.cpp tests/tb_cosim.cpp \
 		-o Vboner_core
 	./obj_dir/Vboner_core
+
+cluster:
+	@which verilator > /dev/null || brew install verilator
+	verilator -Wall -Wno-UNUSEDSIGNAL --cc --exe --build -j 0 --top-module boner_cluster \
+		-CFLAGS "-std=c++20 -O3 -I$(CURDIR)/sim" \
+		rtl/boner_core.sv rtl/boner_cluster.sv sim/CoreSim.cpp tests/tb_cluster.cpp \
+		-o Vboner_cluster
+	./obj_dir/Vboner_cluster
 
 clean:
 	rm -rf build obj_dir
