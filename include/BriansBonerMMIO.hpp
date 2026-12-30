@@ -43,7 +43,11 @@ public:
         DMA_BASE_ADDR  = 0x50, DMA_LEN_VREG   = 0x54,
         DMA_CTRL       = 0x58, DMA_STATUS     = 0x5C,
         DMA_SRAM_IDX   = 0x60, DMA_SRAM_DATA  = 0x64,
-        LAST_VREG_W0   = 0x70, LAST_VREG_W1   = 0x74
+        LAST_VREG_W0   = 0x70, LAST_VREG_W1   = 0x74,
+        CDCL_CFG       = 0x80, CDCL_BASE_ADDR = 0x84,
+        CDCL_CTRL      = 0x88, CDCL_STATUS    = 0x8C,
+        CDCL_DECISIONS = 0x90, CDCL_CONFLICTS = 0x94,
+        CDCL_CLAUSE_IDX = 0x98, CDCL_CLAUSE_DATA = 0x9C
     };
 
     explicit BriansBonerDriver(Bus bus) : bus_(std::move(bus)) {}
@@ -86,6 +90,31 @@ public:
     bool dma_done() const { return (bus_.read32(DMA_STATUS) & 0x2U) != 0; }
     uint16_t dma_edges_streamed() const { return uint16_t(bus_.read32(DMA_STATUS) >> 16); }
     void clear_dma_done() const { bus_.write32(DMA_STATUS, 0x2U); }
+
+    static constexpr uint32_t pack_edge12(uint16_t src_v, bool src_t, uint16_t dst_v, bool dst_t) {
+        return uint32_t(src_v & 0xFFFU) | (src_t ? (1U << 12) : 0U) |
+               (uint32_t(dst_v & 0xFFFU) << 16) | (dst_t ? (1U << 28) : 0U);
+    }
+
+    void cdcl_upload_edges(uint16_t word_offset, std::span<const uint32_t> edges) const {
+        bus_.write32(CDCL_CLAUSE_IDX, word_offset & 0xFFFU);
+        for (uint32_t e : edges) bus_.write32(CDCL_CLAUSE_DATA, e);
+    }
+
+    void cdcl_start(uint16_t num_vars, uint16_t num_beats = 1, uint32_t base_addr = 0) const {
+        uint32_t cfg = uint32_t(num_vars & 0xFFFU) | (uint32_t(num_beats & 0xFFFU) << 16);
+        bus_.write32(CDCL_BASE_ADDR, base_addr & 0x0FFFFFFFU);
+        bus_.write32(CDCL_CFG, cfg);
+        bus_.write32(CDCL_CTRL, 0x1U);
+    }
+
+    void cdcl_stop() const { bus_.write32(CDCL_CTRL, 0x0U); }
+    uint32_t cdcl_status() const { return bus_.read32(CDCL_STATUS); }
+    bool cdcl_busy() const { return (cdcl_status() & 0x1U) != 0; }
+    bool cdcl_sat() const { return (cdcl_status() & 0x2U) != 0; }
+    bool cdcl_unsat() const { return (cdcl_status() & 0x4U) != 0; }
+    uint32_t cdcl_decisions() const { return bus_.read32(CDCL_DECISIONS); }
+    uint32_t cdcl_conflicts() const { return bus_.read32(CDCL_CONFLICTS); }
 
 private:
     Bus bus_;
