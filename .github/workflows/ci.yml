@@ -23,3 +23,5 @@ jobs:
         run: make cluster
       - name: Run BriansOmnibus AXI4-Lite Host MMIO Verification
         run: make mmio
+      - name: Run getfactors 2SAT Clause-Table DMA Verification
+        run: make dma
