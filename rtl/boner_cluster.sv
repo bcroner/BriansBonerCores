@@ -1,7 +1,8 @@
 `timescale 1ns / 1ps
 
 module boner_cluster #(
-    parameter int NUM_CORES = 4
+    parameter int NUM_CORES = 4,
+    parameter int CORE_ID_BASE = 0
 )(
     input  logic         clk,
     input  logic         rst_n,
@@ -68,7 +69,7 @@ module boner_cluster #(
     genvar c;
     generate
         for (c = 0; c < NUM_CORES; c = c + 1) begin : gen_cluster_cores
-            boner_core #(.CORE_ID(c)) u_core (
+            boner_core #(.CORE_ID(CORE_ID_BASE + c)) u_core (
                 .clk(clk), .rst_n(rst_n), .irq_sched(irq_sched[c]),
                 .ext_vreg_we(dma_vreg_we & dma_core_mask[c]),
                 .ext_vreg_idx(dma_vreg_idx), .ext_vreg_wdata(dma_vreg_data),

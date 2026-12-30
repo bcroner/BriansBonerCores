@@ -25,3 +25,5 @@ jobs:
         run: make mmio
       - name: Run getfactors 2SAT Clause-Table DMA Verification
         run: make dma
+      - name: Run 256-Core Hierarchical SoC (chops=8) Verification
+        run: make soc256

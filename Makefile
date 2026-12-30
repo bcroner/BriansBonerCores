@@ -1,4 +1,4 @@
-.PHONY: all sim rtl cosim cluster mmio dma synth clean
+.PHONY: all sim rtl cosim cluster mmio dma synth soc256 clean
 
 all: sim
 
@@ -49,3 +49,11 @@ dma:
 synth:
 	@which yosys > /dev/null || brew install yosys
 	yosys -s synth/run_yosys.ys
+
+soc256:
+	@which verilator > /dev/null || brew install verilator
+	verilator --hierarchical -Wall -Wno-UNUSEDSIGNAL --cc --exe --build -j 0 --top-module boner_soc_256 \
+		-CFLAGS "-std=c++20 -O3 -I$(CURDIR)/sim" \
+		rtl/boner_core.sv rtl/boner_cluster.sv rtl/boner_soc_256.sv sim/CoreSim.cpp tests/tb_soc256.cpp \
+		-o Vboner_soc_256
+	./obj_dir/Vboner_soc_256
