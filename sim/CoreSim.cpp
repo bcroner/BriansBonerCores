@@ -131,25 +131,43 @@ void BonerCore::step_cycle(bool irq_sched) {
                 if (rd != 0) regs_[rd] = eval_3sat_v8_hw(vregs_[rs1], regs_[rs2]);
                 stats_.sat3_clauses_eval += 8;
             } else if (funct3 == 0x4) {
-                uint64_t nt = regs_[rs2], nf = regs_[(rs2 + 1) & 31];
+                VReg256 nt = vregs_[rs2], nf = vregs_[(rs2 + 1) & 31];
+                const VReg256 &ct = vregs_[rs2], &cf = vregs_[(rs2 + 1) & 31];
                 for (int k = 0; k < 8; ++k) {
                     uint32_t ed = static_cast<uint32_t>((vregs_[rs1][k / 2] >> ((k % 2) * 32)) & 0xFFFFFFFFULL);
-                    uint8_t sv = ed & 0x3F; bool st = (ed >> 6) & 1;
-                    uint8_t dv = (ed >> 8) & 0x3F; bool dt = (ed >> 14) & 1;
-                    if (sv >= 2 && dv >= 2 && ((st ? regs_[rs2] : regs_[(rs2 + 1) & 31]) >> sv & 1ULL)) {
-                        if (dt) nt |= (1ULL << dv); else nf |= (1ULL << dv);
+                    uint8_t sv = ed & 0xFF; bool st = (ed >> 8) & 1;
+                    uint8_t dv = (ed >> 16) & 0xFF; bool dt = (ed >> 24) & 1;
+                    bool s_act = ((st ? ct[sv / 64] : cf[sv / 64]) >> (sv % 64)) & 1ULL;
+                    if (sv >= 2 && dv >= 2 && s_act) {
+                        if (dt) nt[dv / 64] |= (1ULL << (dv % 64));
+                        else    nf[dv / 64] |= (1ULL << (dv % 64));
                     }
                 }
-                if (rd != 0) regs_[rd] = nt;
-                if (((rd + 1) & 31) != 0) regs_[(rd + 1) & 31] = nf;
-                regs_[31] = ((nt & nf) != 0) ? 1ULL : 0ULL;
+                if (rd != 0) vregs_[rd] = nt;
+                if (((rd + 1) & 31) != 0) vregs_[(rd + 1) & 31] = nf;
+                bool contra = ((nt[0] & nf[0]) | (nt[1] & nf[1]) | (nt[2] & nf[2]) | (nt[3] & nf[3])) != 0;
+                regs_[31] = contra ? 1ULL : 0ULL;
             } else if (funct3 == 0x5) {
-                uint8_t ix = regs_[rs2] & 0x3F;
-                uint64_t zc = regs_[rs1] & (~0ULL << ix);
-                uint64_t za = zc + (1ULL << ix);
-                uint64_t n_ix = (za == 0) ? 64ULL : static_cast<uint64_t>(__builtin_ctzll(za));
-                if (rd != 0) regs_[rd] = za;
-                if (((rd + 1) & 31) != 0) regs_[(rd + 1) & 31] = n_ix;
+                uint8_t ix = regs_[rs2] & 0xFF;
+                VReg256 za = vregs_[rs1];
+                for (int w = 0; w < 4; ++w) {
+                    int lo = w * 64;
+                    if (ix >= lo + 64) za[w] = 0;
+                    else if (ix > lo)  za[w] &= (~0ULL << (ix - lo));
+                }
+                int w0 = ix / 64;
+                uint64_t add_val = 1ULL << (ix % 64);
+                for (int w = w0; w < 4 && add_val; ++w) {
+                    uint64_t prev = za[w];
+                    za[w] += add_val;
+                    add_val = (za[w] < prev) ? 1ULL : 0ULL;
+                }
+                uint64_t n_ix = 256;
+                for (int w = 0; w < 4; ++w) {
+                    if (za[w] != 0) { n_ix = uint64_t(w * 64 + __builtin_ctzll(za[w])); break; }
+                }
+                if (rd != 0) vregs_[rd] = za;
+                regs_[30] = n_ix;
             }
             pc_ += 4;
             break;
@@ -212,7 +230,7 @@ uint32_t BonerCore::encode_ebreak() { return 0x00100073; }
 
 
 uint32_t BonerCore::pack_2sat_edge(uint8_t src_v, bool src_t, uint8_t dst_v, bool dst_t) {
-    return (src_v & 0x3F) | (src_t ? 0x40 : 0) | ((dst_v & 0x3F) << 8) | (dst_t ? 0x4000 : 0);
+    return uint32_t(src_v) | (src_t ? 0x100U : 0U) | (uint32_t(dst_v) << 16) | (dst_t ? 0x1000000U : 0U);
 }
 uint32_t BonerCore::encode_imp2_step_v8(uint8_t rd, uint8_t vs1, uint8_t rs2) {
     return (rs2 << 20) | (vs1 << 15) | (0x4 << 12) | (rd << 7) | 0x0B;

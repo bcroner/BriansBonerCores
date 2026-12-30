@@ -86,8 +86,8 @@ int main() {
                 BonerCore::encode_z_carry_adv(10, 6, 7),
                 BonerCore::encode_ebreak()
             },
-            {{2, (1ULL << cnf.p_vars[0])}, {3, 0}, {6, z_init}, {7, 2}},
-            {{1, v_imp}},
+            {{7, 2}},
+            {{1, v_imp}, {2, {1ULL << cnf.p_vars[0], 0, 0, 0}}, {6, {z_init, 0, 0, 0}}},
             uint8_t(10 + chop)
         };
         sched.enqueue_task(std::move(t));

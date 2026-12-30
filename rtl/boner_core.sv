@@ -67,24 +67,24 @@ module boner_core #(
         end
     endgenerate
 
-    // getfactors 8-Wide Parallel 2SAT Implication Propagator (IMP2_STEP_V8)
-    wire [4:0]  rs2_hi     = rs2 + 5'd1;
-    wire [4:0]  rd_hi      = rd  + 5'd1;
-    wire [63:0] cur_trues  = regs[rs2];
-    wire [63:0] cur_falses = regs[rs2_hi];
-    logic [63:0] next_trues, next_falses;
+    // 256-Variable 8-Wide Parallel 2SAT Implication Propagator (IMP2_STEP_V8)
+    wire [4:0]   rs2_hi     = rs2 + 5'd1;
+    wire [4:0]   rd_hi      = rd  + 5'd1;
+    wire [255:0] cur_trues  = vregs[rs2];
+    wire [255:0] cur_falses = vregs[rs2_hi];
+    logic [255:0] next_trues, next_falses;
     always_comb begin
         next_trues  = cur_trues;
         next_falses = cur_falses;
         for (int k = 0; k < 8; k++) begin
-            logic        src_t, dst_t, active;
-            logic [5:0]  src_v, dst_v;
-            src_v     = vregs[rs1][k*32 +: 6];
-            src_t     = vregs[rs1][k*32 + 6];
-            dst_v     = vregs[rs1][k*32 + 8 +: 6];
-            dst_t     = vregs[rs1][k*32 + 14];
-            active    = (src_v >= 6'd2) && (dst_v >= 6'd2) &&
-                        (src_t ? cur_trues[src_v] : cur_falses[src_v]);
+            logic       src_t, dst_t, active;
+            logic [7:0] src_v, dst_v;
+            src_v  = vregs[rs1][k*32 +: 8];
+            src_t  = vregs[rs1][k*32 + 8];
+            dst_v  = vregs[rs1][k*32 + 16 +: 8];
+            dst_t  = vregs[rs1][k*32 + 24];
+            active = (src_v >= 8'd2) && (dst_v >= 8'd2) &&
+                     (src_t ? cur_trues[src_v] : cur_falses[src_v]);
             if (active) begin
                 if (dst_t) next_trues[dst_v]  = 1'b1;
                 else       next_falses[dst_v] = 1'b1;
@@ -92,14 +92,14 @@ module boner_core #(
         end
     end
 
-    // getfactors Single-Cycle Z Carry-Increment & Lower-Bit Clear (Z_CARRY_ADV)
-    wire [5:0]  ix_in      = regs[rs2][5:0];
-    wire [63:0] z_cleared  = regs[rs1] & (~64'd0 << ix_in);
-    wire [63:0] z_advanced = z_cleared + (64'd1 << ix_in);
+    // 256-Variable Single-Cycle Z Carry-Increment & Lower-Bit Clear (Z_CARRY_ADV)
+    wire [7:0]   ix_in      = regs[rs2][7:0];
+    wire [255:0] z_cleared  = vregs[rs1] & (~256'd0 << ix_in);
+    wire [255:0] z_advanced = z_cleared + (256'd1 << ix_in);
     logic [63:0] ix_advanced;
     always_comb begin
-        ix_advanced = 64'd64;
-        for (int b = 63; b >= 0; b--) begin
+        ix_advanced = 64'd256;
+        for (int b = 255; b >= 0; b--) begin
             if (z_advanced[b]) ix_advanced = 64'(b);
         end
     end
@@ -163,14 +163,14 @@ module boner_core #(
                                     dmem[vload_widx + 8'd3], dmem[vload_widx + 8'd2],
                                     dmem[vload_widx + 8'd1], dmem[vload_widx + 8'd0]
                                 };
-                            3'b100: begin // IMP2_STEP_V8
-                                if (rd != 5'd0)    regs[rd]    <= next_trues;
-                                if (rd_hi != 5'd0) regs[rd_hi] <= next_falses;
+                            3'b100: begin // 256-var IMP2_STEP_V8
+                                if (rd != 5'd0)    vregs[rd]    <= next_trues;
+                                if (rd_hi != 5'd0) vregs[rd_hi] <= next_falses;
                                 regs[31] <= {63'd0, |(next_trues & next_falses)};
                             end
-                            3'b101: begin // Z_CARRY_ADV
-                                if (rd != 5'd0)    regs[rd]    <= z_advanced;
-                                if (rd_hi != 5'd0) regs[rd_hi] <= ix_advanced;
+                            3'b101: begin // 256-var Z_CARRY_ADV
+                                if (rd != 5'd0) vregs[rd] <= z_advanced;
+                                regs[30] <= ix_advanced;
                             end
                             default: ;
                         endcase
