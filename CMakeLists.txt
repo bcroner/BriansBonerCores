@@ -17,3 +17,6 @@ add_executable(factor_semiprime
     examples/factor_semiprime.cpp
 )
 target_include_directories(factor_semiprime PRIVATE sim sched)
+
+add_executable(tb_driver sim/CoreSim.cpp tests/tb_driver.cpp)
+target_include_directories(tb_driver PRIVATE include sim)

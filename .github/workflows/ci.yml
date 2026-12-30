@@ -17,6 +17,7 @@ jobs:
         run: |
           make sim
           ./build/factor_semiprime
+          ./build/tb_driver
       - name: Run Single-Core RTL vs C++20 Lockstep Cosimulation
         run: make cosim
       - name: Run 4-Core Coherent Cluster Arbitration & Snoop Verification
