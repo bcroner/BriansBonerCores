@@ -1,3 +1,4 @@
+/* verilator lint_off UNUSEDSIGNAL */
 `timescale 1ns / 1ps
 
 module boner_omnibus_mmio (
