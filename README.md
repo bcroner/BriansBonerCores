@@ -1,92 +1,29 @@
-# BriansBonerCores
+# BriansBonerCores (`v1.0.0`)
 
-A four-die package: 256 RISC-V cores, an AGI die, a graphics die and a 3SAT
-die, each with 64 GB of memory and its own 4 TB NVMe drive, connected by
-PCIe x16. That is 256 GB and 16 TB per package. There are two tiers: LPDDR5X
-at low clocks for phones, tablets, laptops and robot brains, and HBM at high
-clocks for a mini-ITX workstation with a 1,600 W 80 Plus Platinum supply. Both
-run full Linux. Phones and tablets use an Android-style interface, and the
-command line is always available.
+Custom multi-core SystemVerilog RTL & cycle-accurate C++20 hardware/software co-design accelerator built for **`bcroner/getfactors`** (256-variable 3SAT-to-2SAT implication propagation and search-space carry advancement), **`BriansDB`** delta-compressed columnar storage, and general-purpose preemptive scheduling on **`BriansOmnibus`**.
 
-| Die | Job |
-|---|---|
-| BriansAGIOptimizer | RZNAI_AGI network, Knowledge Bank and BFS planner, ~2.5 GiB L3 |
-| BriansArch | graphics and the AGSI utility language |
-| BriansSupercompute | 3SAT acceleration |
-| BriansRISCV-256 | 256 BriansRISCV cores |
+## Architecture Highlights
+- **4-Core Coherent Cluster (`rtl/boner_cluster.sv`):** Four `boner_core` instances with round-robin shared L1 cache arbitration (`0 -> 1 -> 2 -> 3`) and cycle-accurate write-snoop invalidation broadcasts.
+- **256-Bit Vector Register File (`vregs[0..31]`):** Holds 8× 32-bit 3SAT clauses/2SAT edges or 256-bit variable truth/falsity and search-space `Z` vectors directly in registers without spilling.
+- **Preemptive Hardware Trap Controller:** Supports `irq_sched`, `mepc` (`0x341`), `mcause` (`0x342`), `mtvec` (`0x305`), `CSRRW`, and `MRET` for zero-overhead task slicing in `CoreScheduler`.
+- **100% Cycle-Accurate Verilator Cosimulation:** Lockstep verification between `rtl/boner_core.sv` and `bbc::BonerCore` (`make cosim` and `make cluster`).
 
-- [docs/PACKAGE.md](docs/PACKAGE.md) covers the package: dies, links (52 PCIe lanes per die), memory, the two power tiers, what limits the phone, and software.
-- [docs/AGI_DIE.md](docs/AGI_DIE.md) covers the AGI die: L3 sizing, the RZN and graph engines, and the register map.
-- [docs/CPU_DIE.md](docs/CPU_DIE.md) covers the 256-core CPU die: area, how 256 cores stay coherent, and what it still needs to be a Threadripper-class part.
+## `BriansArch` Custom ISA (`OP_BRIANS = 7'b0001011`)
 
-## The BriansAGIOptimizer die (RTL in this repo)
+| Mnemonic | `funct3` | Operands | Cycle Latency | Hardware Function |
+| :--- | :---: | :--- | :---: | :--- |
+| **`SAT3_EVAL`** | `3'b000` | `rd, rs1, rs2` | 1 | Evaluates 1 packed 3SAT clause (`rs1`) against 64-bit assignment (`rs2`). |
+| **`BDB_PACK`** | `3'b001` | `rd, rs1, rs2` | 1 | Packs 4× 16-bit columnar deltas (`rs1 - rs2`) into 64 bits for `BriansDB`. |
+| **`SAT3_EVAL_V8`** | `3'b010` | `rd, vs1, rs2` | 1 | Evaluates 8 packed 3SAT clauses (`vs1[255:0]`) in parallel -> 8-bit SAT mask. |
+| **`VLOAD_3SAT`** | `3'b011` | `vd, rs1, imm` | 1 | Streams 8 consecutive 32-bit 3SAT clauses (256 bits) from `dmem` into `vd`. |
+| **`IMP2_STEP_V8`** | `3'b100` | `vd, vs1, vs2` | 1 | Fires 8× 2SAT implication edges (`vs1`) across 256-bit `trues`/`falses` (`vs2`/`vs2+1`); flags contradiction in `x31`. |
+| **`Z_CARRY_ADV`** | `3'b101` | `vd, vs1, rs2` | 1 | Clears bits `< ix` (`rs2`) of 256-bit `Z` (`vs1`), adds `1 << ix` with carry, writes `Z_next` to `vd` & `ix_next` to `x30`. |
 
+## Quickstart
+
+```bash
+make sim                   # Build & run C++20 preemptive 4-core scheduler
+./build/factor_semiprime   # Run 4-core chops semiprime factorization benchmark
+make cosim                 # Run Verilator RTL vs C++20 cycle-accurate cosimulation
+make cluster               # Run 4-core coherent cluster RR arbiter & snoop testbench
 ```
-rtl/cpu/      BriansRISCV cores, L1I/L1D, 4-core cluster (from BriansChip)
-rtl/common/   fabric, HBM queues, peripherals, reset
-rtl/agi/      l3_slice, rzn_engine, graph_engine, agi_ctrl, agi_die (top)
-sw/           crt0, hello, smp_demo, rzn_test, kb_test, agi.h
-tb/           Verilator testbench with an HBM model per channel
-```
-
-To build and test, you need Verilator 5, g++ and riscv64-unknown-elf-gcc:
-
-```
-make test      # lint, build, sw, isa
-make lint-full # the die at full size: 128 HBM channels, 2.5 GiB L3
-```
-
-### Results
-
-| Check | Result |
-|---|---|
-| `make lint` (all warnings) | clean |
-| `make lint-full` (full size, 2.5 GiB L3) | clean |
-| `hello`, `smp_demo` on 4 harts | pass |
-| `rzn_test`: 19 rounds (forward, reward, disincentive, 16 decays with reseeding) vs a C port of RZNAI_AGI | every firing bit, weight and target matches; forward passes take 22,807 cycles on the engine against 757,026 in C on one core |
-| `kb_test`: 40 BFS searches over a 1,140-entry Knowledge Bank vs a C port of `executeBFS` | all match (16 found a path, 13 overflowed the map and were checked); 147,414 cycles against 461,606 |
-| riscv-tests: rv64ui, um, mi, si, and ui, um under virtual memory | 156 / 156 |
-
-The simulated network and Knowledge Bank are small so the simulation runs
-fast. RZNAI_AGI's full network builds with
-`-DIN_SZ=16 -DIN_Q=7 -DHIDDEN_CT=16`.
-
-PCIe, NVMe and HBM PHYs are IP blocks and are not part of the RTL.
-
-## The BriansRISCV-256 CPU die (RTL in this repo)
-
-256 BriansRISCV cores, each with its own crossbar port, 128 L3 slices
-(2 GiB), and a store broadcast of up to 8 stores per cycle that keeps the
-write-through L1s coherent. RTL is in `rtl/cpu_die/`.
-
-The cores are RV64IMA with M, S and U modes, Sv39 virtual memory and a PLIC,
-which is the ISA Linux needs ([docs/CORE.md](docs/CORE.md)). The AGI die's
-cores are the same, without atomics.
-
-```
-make cpu-lint-full  # 256 cores at full size (about 3.5 minutes, 11 GB of memory)
-make cpu-build cpu-sw cpu-isa
-```
-
-| Check | Result |
-|---|---|
-| `make cpu-lint-full` (256 cores, 2 GiB L3), `make cpu-lint` | clean |
-| `hello`, `smp_demo` on 8 harts | pass |
-| `coh_test` on 8 harts: token ring, false sharing, message passing; memory latency 1 to 400 cycles; 1 and 2 store lanes | 0 errors; it fails when the snoop is disconnected |
-| riscv-tests: rv64ui, um, ua, mi, si, and ui, um, ua under virtual memory | 194 / 194 |
-| `amo_test` (atomics on 8 harts), `priv_test` (delegation, Sv39, page faults, PLIC) | pass |
-
-## Linux
-
-Linux 6.6 boots on the CPU die's RTL in Verilator: OpenSBI, the kernel and a
-user-space `/init`, then power-off, in 41.5 million cycles, about five
-minutes of simulation. See [docs/LINUX.md](docs/LINUX.md) and
-[linux/boot.log](linux/boot.log). CI boots it on every push.
-
-```
-make linux-image linux-sim linux-boot
-```
-
-## License
-
-AGPLv3, see [LICENSE](LICENSE).
