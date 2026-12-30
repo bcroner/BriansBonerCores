@@ -42,6 +42,8 @@ public:
 
     void reset();
     void load_program(const std::vector<uint32_t>& prog, WorkloadType wtype);
+    void load_dmem_word(size_t word_idx, uint32_t val);
+    uint32_t dmem_word(size_t word_idx) const { return dmem_[word_idx & 255]; }
     void step_cycle(bool irq_sched = false);
 
     ArchContext save_context() const;
@@ -65,9 +67,12 @@ public:
 
     static uint32_t encode_addi(uint8_t rd, uint8_t rs1, int16_t imm);
     static uint32_t encode_add(uint8_t rd, uint8_t rs1, uint8_t rs2);
+    static uint32_t encode_beq(uint8_t rs1, uint8_t rs2, int16_t offset);
+    static uint32_t encode_bne(uint8_t rs1, uint8_t rs2, int16_t offset);
     static uint32_t encode_sat3_eval(uint8_t rd, uint8_t rs1, uint8_t rs2);
     static uint32_t encode_bdb_pack(uint8_t rd, uint8_t rs1, uint8_t rs2);
     static uint32_t encode_sat3_eval_v8(uint8_t rd, uint8_t vs1, uint8_t rs2);
+    static uint32_t encode_vload_3sat(uint8_t vd, uint8_t rs1, int16_t imm);
     static uint32_t encode_csrrw(uint8_t rd, uint16_t csr, uint8_t rs1);
     static uint32_t encode_mret();
     static uint32_t encode_ebreak();
@@ -82,6 +87,7 @@ private:
     std::array<uint64_t, 32> regs_{};
     std::array<VReg256, 32> vregs_{};
     std::vector<uint32_t> imem_;
+    std::array<uint32_t, 256> dmem_{};
     bool halted_ = true;
     WorkloadType workload_ = WorkloadType::GeneralCompute;
     CoreStats stats_{};

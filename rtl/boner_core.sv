@@ -15,6 +15,7 @@ module boner_core #(
 
     localparam logic [6:0]  OP_IMM      = 7'b0010011;
     localparam logic [6:0]  OP_REG      = 7'b0110011;
+    localparam logic [6:0]  OP_BRANCH   = 7'b1100011;
     localparam logic [6:0]  OP_BRIANS   = 7'b0001011;
     localparam logic [6:0]  OP_SYSTEM   = 7'b1110011;
     localparam logic [11:0] CSR_MTVEC   = 12'h305;
@@ -29,6 +30,7 @@ module boner_core #(
     logic [63:0]  regs  [0:31]  /*verilator public_flat_rw*/;
     logic [255:0] vregs [0:31]  /*verilator public_flat_rw*/;
     logic [31:0]  imem  [0:255] /*verilator public_flat_rw*/;
+    logic [31:0]  dmem  [0:255] /*verilator public_flat_rw*/;
 
     wire [31:0] instr      = imem[pc[9:2]];
     wire [6:0]  opcode     = instr[6:0];
@@ -39,6 +41,8 @@ module boner_core #(
     wire [11:0] funct12    = instr[31:20];
     wire        funct7_sub = instr[30];
     wire [63:0] imm_i      = {{52{instr[31]}}, instr[31:20]};
+    wire [63:0] imm_b      = {{51{instr[31]}}, instr[31], instr[7], instr[30:25], instr[11:8], 1'b0};
+    wire [7:0]  vload_widx = regs[rs1][9:2] + imm_i[9:2];
 
     wire [20:0] sat3_packed = {
         regs[rs1][29], regs[rs1][25:20],
@@ -103,8 +107,23 @@ module boner_core #(
                             regs[rd] <= funct7_sub ? (regs[rs1] - regs[rs2]) : (regs[rs1] + regs[rs2]);
                         pc <= pc + 64'd4;
                     end
+                    OP_BRANCH: begin
+                        if ((funct3 == 3'b000 && regs[rs1] == regs[rs2]) ||
+                            (funct3 == 3'b001 && regs[rs1] != regs[rs2]))
+                            pc <= pc + imm_b;
+                        else
+                            pc <= pc + 64'd4;
+                    end
                     OP_BRIANS: begin
-                        if (rd != 5'd0) begin
+                        if (funct3 == 3'b011) begin
+                            if (rd != 5'd0)
+                                vregs[rd] <= {
+                                    dmem[vload_widx + 8'd7], dmem[vload_widx + 8'd6],
+                                    dmem[vload_widx + 8'd5], dmem[vload_widx + 8'd4],
+                                    dmem[vload_widx + 8'd3], dmem[vload_widx + 8'd2],
+                                    dmem[vload_widx + 8'd1], dmem[vload_widx + 8'd0]
+                                };
+                        end else if (rd != 5'd0) begin
                             case (funct3)
                                 3'b000: regs[rd] <= {63'd0, eval_3sat(sat3_packed, regs[rs2])};
                                 3'b001: regs[rd] <= bdb_delta_pack(regs[rs1], regs[rs2]);

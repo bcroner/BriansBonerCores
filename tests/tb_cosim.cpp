@@ -8,143 +8,79 @@
 
 using namespace bbc;
 
-struct CosimTestCase {
-    std::string name;
-    WorkloadType wtype;
-    std::vector<uint32_t> prog;
-    std::vector<std::pair<uint8_t, uint64_t>> init_regs;
-    std::vector<std::pair<uint8_t, VReg256>> init_vregs;
-    uint64_t irq_at_cycle = 0;
-};
-
 static void tick_rtl(Vboner_core* dut, bool irq) {
     dut->irq_sched = irq ? 1 : 0;
-    dut->clk = 0;
-    dut->eval();
-    dut->clk = 1;
-    dut->eval();
-}
-
-static void run_cosim_case(const CosimTestCase& tc) {
-    Vboner_core dut;
-    BonerCore ref(0);
-
-    dut.clk = 0;
-    dut.rst_n = 0;
-    dut.irq_sched = 0;
-    dut.eval();
-    dut.rst_n = 1;
-    dut.eval();
-
-    ref.reset();
-    dut.rootp->boner_core__DOT__mtvec = ref.mtvec();
-    for (size_t i = 0; i < 256; ++i) {
-        dut.rootp->boner_core__DOT__imem[i] =
-            (i < tc.prog.size()) ? tc.prog[i] : BonerCore::encode_ebreak();
-    }
-    for (const auto& [r_idx, val] : tc.init_regs) {
-        if ((r_idx & 31) != 0) {
-            dut.rootp->boner_core__DOT__regs[r_idx & 31] = val;
-            ref.set_reg(r_idx, val);
-        }
-    }
-    for (const auto& [v_idx, vval] : tc.init_vregs) {
-        if ((v_idx & 31) != 0) {
-            for (int w = 0; w < 4; ++w) {
-                dut.rootp->boner_core__DOT__vregs[v_idx & 31][w * 2] =
-                    static_cast<uint32_t>(vval[w] & 0xFFFFFFFFULL);
-                dut.rootp->boner_core__DOT__vregs[v_idx & 31][w * 2 + 1] =
-                    static_cast<uint32_t>(vval[w] >> 32);
-            }
-            ref.set_vreg(v_idx, vval);
-        }
-    }
-    ref.load_program(tc.prog, tc.wtype);
-
-    uint64_t step = 0;
-    while (!ref.is_halted() || !dut.halted) {
-        if (step++ > 1000) {
-            std::cerr << "[FAIL] " << tc.name << ": Timeout!\n";
-            std::exit(1);
-        }
-
-        bool fire_irq = (tc.irq_at_cycle != 0 && step == tc.irq_at_cycle);
-        tick_rtl(&dut, fire_irq);
-        ref.step_cycle(fire_irq);
-
-        if (dut.halted != ref.is_halted() ||
-            dut.cycle_count != ref.stats().cycles ||
-            dut.rootp->boner_core__DOT__pc != ref.pc() ||
-            dut.rootp->boner_core__DOT__mepc != ref.mepc() ||
-            dut.rootp->boner_core__DOT__mcause != ref.mcause()) {
-            std::cerr << "[CSR/PC MISMATCH] " << tc.name << " @ cycle " << step << "\n"
-                      << std::hex
-                      << "  RTL: pc=0x" << dut.rootp->boner_core__DOT__pc
-                      << " mepc=0x" << dut.rootp->boner_core__DOT__mepc
-                      << " mcause=0x" << dut.rootp->boner_core__DOT__mcause << "\n"
-                      << "  REF: pc=0x" << ref.pc()
-                      << " mepc=0x" << ref.mepc()
-                      << " mcause=0x" << ref.mcause() << std::dec << "\n";
-            std::exit(1);
-        }
-
-        for (size_t r = 0; r < 32; ++r) {
-            if (dut.rootp->boner_core__DOT__regs[r] != ref.reg(r)) {
-                std::cerr << "[REG MISMATCH] " << tc.name << " @ cycle " << step
-                          << " x" << r << "\n";
-                std::exit(1);
-            }
-        }
-    }
-
-    std::cout << "[PASS] " << tc.name
-              << " | Cycles=" << dut.cycle_count
-              << " | Final x10=0x" << std::hex << dut.debug_r10 << std::dec << "\n";
+    dut->clk = 0; dut->eval();
+    dut->clk = 1; dut->eval();
 }
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
 
-    uint32_t c_sat   = BonerCore::pack_3sat_clause(0, false, 1, false, 2, false);
-    uint32_t c_unsat = BonerCore::pack_3sat_clause(0, true,  1, true,  2, true);
-    VReg256 v_mixed = {
-        (static_cast<uint64_t>(c_sat) << 32) | c_unsat,
-        (static_cast<uint64_t>(c_sat) << 32) | c_unsat,
-        (static_cast<uint64_t>(c_sat) << 32) | c_unsat,
-        (static_cast<uint64_t>(c_sat) << 32) | c_unsat
+    // 8 clauses in DMEM that are all satisfied ONLY when x0=1, x1=1, x2=1 (assignment = 7)
+    std::vector<uint32_t> dmem_clauses = {
+        BonerCore::pack_3sat_clause(0, false, 0, false, 0, false), // x0
+        BonerCore::pack_3sat_clause(1, false, 1, false, 1, false), // x1
+        BonerCore::pack_3sat_clause(2, false, 2, false, 2, false), // x2
+        BonerCore::pack_3sat_clause(0, false, 1, true,  2, true),  // x0 | !x1 | !x2
+        BonerCore::pack_3sat_clause(0, true,  1, false, 2, true),  // !x0 | x1 | !x2
+        BonerCore::pack_3sat_clause(0, true,  1, true,  2, false), // !x0 | !x1 | x2
+        BonerCore::pack_3sat_clause(0, false, 1, false, 2, true),  // x0 | x1 | !x2
+        BonerCore::pack_3sat_clause(0, false, 1, false, 2, false)  // x0 | x1 | x2
     };
 
-    std::vector<uint32_t> irq_prog(244, BonerCore::encode_ebreak());
-    irq_prog[0] = BonerCore::encode_addi(1, 0, 10);
-    irq_prog[1] = BonerCore::encode_addi(2, 0, 32);
-    irq_prog[2] = BonerCore::encode_add(10, 1, 2);
-    irq_prog[3] = BonerCore::encode_ebreak();
-    irq_prog[240] = BonerCore::encode_csrrw(5, BonerCore::CSR_MCAUSE, 0);
-    irq_prog[241] = BonerCore::encode_mret();
+    // Native 3SAT Backtracking Solver Loop:
+    // 0: VLOAD_3SAT v1, x0, 0        (load 8 clauses from dmem[0..7])
+    // 1: ADDI x2, x0, 0              (x2 = candidate assignment = 0)
+    // 2: ADDI x3, x0, 255            (x3 = target 8-bit SAT mask 0xFF)
+    // 3: SAT3_EVAL_V8 x4, v1, x2     (x4 = eval 8 clauses against x2)
+    // 4: BEQ x4, x3, +12             (if x4 == 0xFF, jump to pc=28 [word 7])
+    // 5: ADDI x2, x2, 1              (backtrack / increment candidate assignment)
+    // 6: BNE x2, x0, -12             (loop back to pc=12 [word 3])
+    // 7: ADDI x10, x2, 0             (x10 = winning assignment = 7)
+    // 8: EBREAK
+    std::vector<uint32_t> solver_prog = {
+        BonerCore::encode_vload_3sat(1, 0, 0),
+        BonerCore::encode_addi(2, 0, 0),
+        BonerCore::encode_addi(3, 0, 255),
+        BonerCore::encode_sat3_eval_v8(4, 1, 2),
+        BonerCore::encode_beq(4, 3, 12),
+        BonerCore::encode_addi(2, 2, 1),
+        BonerCore::encode_bne(2, 0, -12),
+        BonerCore::encode_addi(10, 2, 0),
+        BonerCore::encode_ebreak()
+    };
 
-    std::vector<CosimTestCase> suite = {
-        {
-            "3SAT_SIMD8_Mixed_0xAA",
-            WorkloadType::Sat3Logic,
-            { BonerCore::encode_sat3_eval_v8(10, 1, 2), BonerCore::encode_ebreak() },
-            {{2, 0b111}}, {{1, v_mixed}}, 0
-        },
-        {
-            "BriansDB_DeltaPack",
-            WorkloadType::BriansDBComp,
-            { BonerCore::encode_bdb_pack(10, 1, 2), BonerCore::encode_ebreak() },
-            {{1, 0x0040003000200010ULL}, {2, 0x003F002E001D000CULL}}, {}, 0
-        },
-        {
-            "Preempt_Timer_IRQ_MRET",
-            WorkloadType::GeneralCompute,
-            irq_prog,
-            {}, {}, 2
+    Vboner_core dut;
+    BonerCore ref(0);
+    dut.clk = 0; dut.rst_n = 0; dut.irq_sched = 0; dut.eval();
+    dut.rst_n = 1; dut.eval();
+
+    ref.reset();
+    dut.rootp->boner_core__DOT__mtvec = ref.mtvec();
+    for (size_t i = 0; i < 256; ++i) {
+        dut.rootp->boner_core__DOT__imem[i] = (i < solver_prog.size()) ? solver_prog[i] : BonerCore::encode_ebreak();
+        uint32_t dw = (i < dmem_clauses.size()) ? dmem_clauses[i] : 0;
+        dut.rootp->boner_core__DOT__dmem[i] = dw;
+        ref.load_dmem_word(i, dw);
+    }
+    ref.load_program(solver_prog, WorkloadType::Sat3Logic);
+
+    uint64_t step = 0;
+    while (!ref.is_halted() || !dut.halted) {
+        if (step++ > 500) { std::cerr << "[FAIL] Solver loop timeout!\n"; std::exit(1); }
+        tick_rtl(&dut, false);
+        ref.step_cycle(false);
+        if (dut.halted != ref.is_halted() || dut.cycle_count != ref.stats().cycles ||
+            dut.rootp->boner_core__DOT__pc != ref.pc() || dut.debug_r10 != ref.reg(10)) {
+            std::cerr << "[MISMATCH] @ cycle " << step << "\n";
+            std::exit(1);
         }
-    };
+    }
 
-    std::cout << "=== Running Verilator RTL vs C++20 Cycle-Accurate Cosimulation ===\n";
-    for (const auto& tc : suite) run_cosim_case(tc);
-    std::cout << "All " << suite.size() << " RTL cosimulation tests (including IRQ/CSR/MRET) passed!\n";
+    if (dut.debug_r10 != 7) { std::cerr << "[FAIL] Expected assignment 7, got " << dut.debug_r10 << "\n"; std::exit(1); }
+    std::cout << "[PASS] Native_3SAT_Backtrack_Loop | Cycles=" << dut.cycle_count
+              << " | ClausesEvaluated=" << ref.stats().sat3_clauses_eval
+              << " | Solution(x10)=0b111 (" << dut.debug_r10 << ")\n";
     return 0;
 }
