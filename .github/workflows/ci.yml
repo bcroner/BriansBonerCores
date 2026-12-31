@@ -37,6 +37,14 @@ jobs:
       - run: make cpu-test
       - run: make cpu-lint-full
 
+  package:
+    name: Package, four dies and six links
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $TOOLS
+      - run: make package-test
+
   linux:
     name: Linux 6.6 boot on the CPU die RTL
     runs-on: ubuntu-24.04

@@ -7,6 +7,7 @@
 #   boner-test       BonerCore cluster, MMIO, DMA, CDCL, 4K streamer, 256-core SoC
 #   agi-test         BriansAGIOptimizer die: lint, programs, riscv-tests
 #   cpu-test         BriansRISCV-256 CPU die: lint, programs, riscv-tests
+#   package-test     the die-to-die links, and all four dies working together
 #   linux-boot       OpenSBI + Linux 6.6 on the CPU die's RTL (see docs/LINUX.md)
 #   synth            Yosys gate count of boner_omnibus_mmio
 #
@@ -21,14 +22,15 @@ RV_PREFIX ?= riscv64-unknown-elf-
 B         := build
 
 .PHONY: all test test-all clean sim \
-        boner-test cosim cluster mmio cdcl-mmio cdcl hbm4k dma soc256 \
+        boner-test cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256 \
         agi-lint agi-lint-full agi-sim agi-sw agi-isa agi-test \
         cpu-lint cpu-lint-full cpu-sim cpu-sw cpu-isa cpu-test \
+        link package-lint package-sim package-sw package-test \
         riscv-tests linux-image linux-sim linux-boot synth
 
 all: test
 
-test: sim boner-test agi-test cpu-test
+test: sim boner-test agi-test cpu-test package-test
 	@echo "== make test: all passed"
 
 test-all: test agi-lint-full cpu-lint-full linux-boot
@@ -53,7 +55,7 @@ BON_MMIO  := $(BON_CL) rtl/boner_dma_2sat.sv $(BON_CDCL) rtl/boner_omnibus_mmio.
 BON_CF    := -CFLAGS -std=c++20 -CFLAGS -O2 -CFLAGS -I$(CURDIR)/sim -CFLAGS -I$(CURDIR)/include
 BON_V      = $(VERILATOR) -Wall -Wno-UNUSEDSIGNAL --cc --exe --build -j $(J) $(BON_CF)
 
-boner-test: cosim cluster mmio cdcl-mmio cdcl hbm4k dma soc256
+boner-test: cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256
 
 cosim:
 	$(BON_V) --top-module boner_core --Mdir obj_cosim -o Vcosim $(BON_CORE) sim/CoreSim.cpp tests/tb_cosim.cpp
@@ -70,6 +72,10 @@ cdcl-mmio:
 cdcl:
 	$(BON_V) --top-module boner_cdcl_hbm_top --Mdir obj_cdcl -o Vcdcl $(BON_CDCL) tests/tb_cdcl.cpp
 	./obj_cdcl/Vcdcl
+cdcl-fuzz:
+	$(BON_V) --top-module boner_cdcl_hbm_top --Mdir obj_cdclfuzz -o Vcdclfuzz $(BON_CDCL) tests/tb_cdcl_fuzz.cpp
+	./obj_cdclfuzz/Vcdclfuzz +n=200 +seed=1
+	./obj_cdclfuzz/Vcdclfuzz +n=60 +seed=2 +lat=7
 hbm4k:
 	$(BON_V) --top-module boner_hbm_streamer_4k --Mdir obj_hbm4k -o Vhbm4k rtl/boner_hbm_streamer_4k.sv tests/tb_hbm4k.cpp
 	./obj_hbm4k/Vhbm4k
@@ -86,7 +92,7 @@ synth:
 
 # ------------------------------------------------------- BriansRISCV sources
 RV_CORE := rtl/cpu/riscv_mclass_pkg.sv $(filter-out rtl/cpu/riscv_mclass_pkg.sv,$(wildcard rtl/cpu/*.sv)) \
-           $(wildcard rtl/common/*.sv) rtl/agi/l3_slice.sv
+           $(wildcard rtl/common/*.sv) rtl/agi/l3_slice.sv rtl/link/die_port.sv
 AGI_RTL := $(RV_CORE) rtl/agi/agi_ctrl.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_die.sv
 CPU_RTL := $(RV_CORE) rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv
 VSIM     = $(VERILATOR) -Wall -Wno-fatal --cc --exe --build -j $(J) -O3 --x-assign fast --x-initial fast
@@ -148,6 +154,7 @@ agi-isa: $(AGI_SIM) $(B)/riscv-tests/noa/.ok
 agi-test: agi-lint agi-sw agi-isa
 
 # ------------------------------------------------ BriansRISCV-256 CPU die
+# TB_TW below is clog2(cores + 1): the package links have a crossbar port too
 CPU_SIM_CORES := 8
 CPU_SMALL := -GNUM_CORES=$(CPU_SIM_CORES) -GNCH=4 -GL3_SETS=16 -GL3_WAYS=16 -GSNOOP_K=2
 CPU_SIM   := obj_cpu/Vcpu_die
@@ -157,7 +164,7 @@ cpu-lint:
 cpu-lint-full:
 	$(VERILATOR) --lint-only -Wall --top-module cpu_die $(CPU_RTL)
 $(CPU_SIM): $(CPU_RTL) tb/tb_cpu.cpp
-	$(VSIM) --top-module cpu_die $(CPU_SMALL) -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(CPU_SIM_CORES) -DTB_TW=3" \
+	$(VSIM) --top-module cpu_die $(CPU_SMALL) -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(CPU_SIM_CORES) -DTB_TW=4" \
 	    --Mdir obj_cpu -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp
 cpu-sim: $(CPU_SIM)
 cpu-sw: $(CPU_SIM) $(CPU_PROGS:%=$(B)/sw/cpu/%.elf)
@@ -165,6 +172,38 @@ cpu-sw: $(CPU_SIM) $(CPU_PROGS:%=$(B)/sw/cpu/%.elf)
 cpu-isa: $(CPU_SIM) $(B)/riscv-tests/a/.ok
 	$(CPU_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/a/isa/,$(call rvt_list,a,ui|um|ua|mi|si))
 cpu-test: cpu-lint cpu-sw cpu-isa
+
+# ------------------------------------------------ the package: four dies and six links
+LINK_RTL  := rtl/link/die_link_dir.sv rtl/link/die_link.sv
+PKG_RTL   := $(CPU_RTL) $(filter-out $(RV_CORE),$(AGI_RTL)) $(LINK_RTL) rtl/link/die_stub.sv rtl/package/boner_package.sv
+PKG_CORES := 2
+PKG_SMALL := -GCPU_CORES=$(PKG_CORES) -GNCH=4 -GCPU_L3_SETS=16 -GCPU_L3_WAYS=16 -GSNOOP_K=2 \
+             -GAGI_L3_SETS=256 -GAGI_L3_WAYS=4 -GRZN_MAXN=256 -GG_VCAP=1024
+PKG_SIM   := obj_pkg/Vboner_package
+LINK_CFGS := 16-8-8 64-1-1 8-20-4
+
+link:
+	set -e; for c in $(LINK_CFGS); do IFS=- read w l n <<< $$c; \
+	  $(VERILATOR) -Wall --cc --exe --build -j $(J) -O3 -CFLAGS "-O2 -std=c++20" --top-module link_pair \
+	    -GWIDTH=$$w -GLAT=$$l -GCREDITS=$$n --Mdir obj_link_$$c -o Vlink_pair \
+	    $(LINK_RTL) rtl/link/die_port.sv tb/link_pair.sv tests/tb_link.cpp > /dev/null; \
+	  ./obj_link_$$c/Vlink_pair +name=$$c; done
+package-lint:
+	$(VERILATOR) --lint-only -Wall --top-module boner_package $(PKG_SMALL) $(PKG_RTL)
+$(PKG_SIM): $(PKG_RTL) tb/tb_package.cpp
+	$(VSIM) --top-module boner_package $(PKG_SMALL) -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CTW=2 -DTB_ATW=3" \
+	    --Mdir obj_pkg -o Vboner_package $(PKG_RTL) tb/tb_package.cpp
+package-sim: $(PKG_SIM)
+$(B)/sw/pkg/pkg_cpu.elf: sw/pkg_cpu.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
+	@mkdir -p $(@D)
+	$(RV_PREFIX)gcc -march=rv64ima_zicsr_zifencei -DNUM_HARTS=$(PKG_CORES) $(RV_CFLAGS) sw/crt0.S $< -o $@
+$(B)/sw/pkg/pkg_agi.elf: sw/pkg_agi.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
+	@mkdir -p $(@D)
+	$(RV_PREFIX)gcc -march=rv64im_zicsr_zifencei -DNUM_HARTS=4 $(RV_CFLAGS) sw/crt0.S $< -o $@
+package-sw: $(PKG_SIM) $(B)/sw/pkg/pkg_cpu.elf $(B)/sw/pkg/pkg_agi.elf
+	$(PKG_SIM) +cpu=$(B)/sw/pkg/pkg_cpu.elf +agi=$(B)/sw/pkg/pkg_agi.elf
+	$(PKG_SIM) +cpu=$(B)/sw/pkg/pkg_cpu.elf +agi=$(B)/sw/pkg/pkg_agi.elf +hbmlat=7
+package-test: link package-lint package-sw
 
 # ------------------------------------------------ Linux on the CPU die
 LINUX_SIM := obj_linux/Vcpu_die

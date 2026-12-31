@@ -2,7 +2,7 @@
 
 module boner_cdcl_hbm_top #(
     parameter int unsigned CAW       = 28,
-    parameter int unsigned MAX_DEPTH = 64
+    parameter int unsigned MAX_DEPTH = 4096
 )(
     input  logic           clk,
     input  logic           rst_n,
@@ -15,6 +15,10 @@ module boner_cdcl_hbm_top #(
     output logic           unsat_proven,
     output logic [31:0]    conflict_count,
     output logic [31:0]    decision_count,
+    output logic           search_overflow,
+    input  logic [3:0]     asg_rd_bank,
+    output logic [255:0]   asg_trues,
+    output logic [255:0]   asg_falses,
     output logic           hbm_req_valid,
     input  logic           hbm_req_ready,
     output logic [CAW-1:0] hbm_req_addr,
@@ -36,6 +40,8 @@ module boner_cdcl_hbm_top #(
         .clause_base_addr(clause_base_addr), .clause_num_beats(clause_num_beats),
         .solve_busy(solve_busy), .sat_found(sat_found), .unsat_proven(unsat_proven),
         .conflict_count(conflict_count), .decision_count(decision_count),
+        .search_overflow(search_overflow), .asg_rd_bank(asg_rd_bank),
+        .asg_trues(asg_trues), .asg_falses(asg_falses),
         .strm_seed_we(seed_we), .strm_seed_bank(seed_bank),
         .strm_seed_trues(seed_trues), .strm_seed_falses(seed_falses),
         .strm_start(strm_start), .strm_base_addr(strm_base_addr),

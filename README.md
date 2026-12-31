@@ -38,6 +38,7 @@ make sim         # C++20 cycle model, preemptive scheduler, semiprime factoring
 make boner-test  # BonerCore: core cosim, cluster, MMIO, DMA, CDCL, 4K streamer, 256-core SoC
 make agi-test    # AGI die: lint, hello/smp_demo/rzn_test/kb_test, riscv-tests
 make cpu-test    # CPU die: lint, hello/smp_demo/coh_test/amo_test/priv_test, riscv-tests
+make package-test # the die-to-die links, and all four dies working together
 make linux-boot  # build OpenSBI + Linux 6.6 and boot it on the CPU die RTL
 make synth       # Yosys gate count of boner_omnibus_mmio (slow, see below)
 ```
@@ -52,7 +53,7 @@ sudo apt-get install cmake g++ verilator gcc-riscv64-unknown-elf picolibc-riscv6
 ```
 
 riscv-tests are fetched at a pinned commit on first use. CI runs the same
-targets on every push, in four jobs (`.github/workflows/ci.yml`).
+targets on every push, in five jobs (`.github/workflows/ci.yml`).
 
 `make synth` maps `boner_omnibus_mmio` to gates. Since the CDCL engine and its
 64-line clause RAM joined that block it runs for more than half an hour, so CI
@@ -67,6 +68,9 @@ without CDCL.
 | riscv-tests rv64ui/um/mi/si, -p and -v | AGI die (no A), 4 harts | 149 / 149 |
 | `hello`, `smp_demo`, `coh_test`, `amo_test`, `priv_test` | CPU die, 8 harts | pass |
 | `hello`, `smp_demo`, `rzn_test`, `kb_test` | AGI die, 4 harts | pass; RZN engine bit-exact with RZNAI_AGI, graph engine with `executeBFS` |
+| package: CPU die and AGI die with stand-ins for the other two, all six links | 2 + 4 harts | pass; the AGI die plans on a Knowledge Bank the CPU die sends it |
+| link: random traffic checked byte for byte at every doorbell | 3 link shapes | pass |
+| CDCL solver against brute force, models checked | 260 random formulas | pass |
 | Linux 6.6 to user space and power-off | CPU die, 1 core | see `docs/LINUX.md` and `linux/boot.log` |
 | lint, every warning on | both dies, small and full size | clean |
 | BonerCore cosim, cluster, MMIO, DMA, CDCL (SAT and UNSAT), 4K streamer | | pass |
@@ -97,8 +101,9 @@ or search-space `Z` vector.
 
 From `docs/PACKAGE.md`, `docs/CPU_DIE.md` and `docs/LINUX.md`: SMP Linux on
 2–8 cores, a receiving UART and BusyBox for a shell, floating point (F, D),
-then the die-to-die PCIe links, non-blocking caches with a private L2, and
-directory coherence.
+then faster package links (whole-line writes, more reads in flight), the real
+BriansArch and BriansSupercompute dies in place of their stand-ins, non-blocking
+caches with a private L2, and directory coherence.
 
 ## License
 

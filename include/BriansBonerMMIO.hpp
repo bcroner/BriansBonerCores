@@ -47,7 +47,8 @@ public:
         CDCL_CFG       = 0x80, CDCL_BASE_ADDR = 0x84,
         CDCL_CTRL      = 0x88, CDCL_STATUS    = 0x8C,
         CDCL_DECISIONS = 0x90, CDCL_CONFLICTS = 0x94,
-        CDCL_CLAUSE_IDX = 0x98, CDCL_CLAUSE_DATA = 0x9C
+        CDCL_CLAUSE_IDX = 0x98, CDCL_CLAUSE_DATA = 0x9C,
+        CDCL_MODEL_IDX = 0xA0, CDCL_MODEL_TRUE = 0xA4, CDCL_MODEL_FALSE = 0xA8
     };
 
     explicit BriansBonerDriver(Bus bus) : bus_(std::move(bus)) {}
@@ -113,6 +114,12 @@ public:
     bool cdcl_busy() const { return (cdcl_status() & 0x1U) != 0; }
     bool cdcl_sat() const { return (cdcl_status() & 0x2U) != 0; }
     bool cdcl_unsat() const { return (cdcl_status() & 0x4U) != 0; }
+    bool cdcl_overflow() const { return (cdcl_status() & 0x8U) != 0; }
+    // After SAT: the value of variable v in the model.
+    bool cdcl_value(uint16_t v) const {
+        bus_.write32(CDCL_MODEL_IDX, uint32_t(v & 0xFFFU) >> 5);
+        return ((bus_.read32(CDCL_MODEL_TRUE) >> (v & 31U)) & 1U) != 0;
+    }
     uint32_t cdcl_decisions() const { return bus_.read32(CDCL_DECISIONS); }
     uint32_t cdcl_conflicts() const { return bus_.read32(CDCL_CONFLICTS); }
 

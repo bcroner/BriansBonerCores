@@ -3,9 +3,16 @@
 // BriansBonerCores v2.2.0: Hardware CDCL Decision-Tree & Backjump Dispatcher
 // Drives boner_hbm_streamer_4k across up to 4,096 variables with autonomous
 // hardware branching, conflict backjumping, and UNSAT exhaustion detection.
+//
+// The decision stack has MAX_DEPTH levels. With MAX_DEPTH at least the number
+// of variables (4,096 by default) every search ends in SAT or UNSAT; with a
+// smaller stack a search that needs more levels stops with search_overflow
+// set and neither answer (it used to report SAT there).
+// asg_rd_bank selects 256 variables of the current assignment for the host:
+// after SAT it is the model.
 module boner_cdcl_dispatcher #(
     parameter int unsigned CAW       = 28,
-    parameter int unsigned MAX_DEPTH = 64
+    parameter int unsigned MAX_DEPTH = 4096
 )(
     input  logic           clk,
     input  logic           rst_n,
@@ -19,6 +26,10 @@ module boner_cdcl_dispatcher #(
     output logic           unsat_proven,
     output logic [31:0]    conflict_count,
     output logic [31:0]    decision_count,
+    output logic           search_overflow,
+    input  logic [3:0]     asg_rd_bank,
+    output logic [255:0]   asg_trues,
+    output logic [255:0]   asg_falses,
     // Interface to boner_hbm_streamer_4k
     output logic           strm_seed_we,
     output logic [3:0]     strm_seed_bank,
@@ -64,6 +75,8 @@ module boner_cdcl_dispatcher #(
     logic [11:0] cur_var;
 
     assign solve_busy     = (state != ST_IDLE) && (state != ST_DONE);
+    assign asg_trues      = trues_mem[asg_rd_bank];
+    assign asg_falses     = falses_mem[asg_rd_bank];
     assign strm_base_addr = clause_base_addr;
     assign strm_num_beats = clause_num_beats;
 
@@ -112,6 +125,7 @@ module boner_cdcl_dispatcher #(
             strm_start     <= 1'b0;
             sat_found      <= 1'b0;
             unsat_proven   <= 1'b0;
+            search_overflow <= 1'b0;
             conflict_count <= 32'd0;
             decision_count <= 32'd0;
             for (int b = 0; b < 16; b++) begin
@@ -127,6 +141,7 @@ module boner_cdcl_dispatcher #(
                     if (solve_start) begin
                         sat_found      <= 1'b0;
                         unsat_proven   <= 1'b0;
+                        search_overflow <= 1'b0;
                         conflict_count <= 32'd0;
                         decision_count <= 32'd1;
                         sp             <= '0;
@@ -187,8 +202,8 @@ module boner_cdcl_dispatcher #(
                         bank_idx                                     <= 4'd0;
                         state                                        <= ST_SEED_LOAD;
                     end else begin
-                        sat_found <= 1'b1;
-                        state     <= ST_DONE;
+                        search_overflow <= 1'b1;     // more decision levels than the stack holds
+                        state           <= ST_DONE;
                     end
                 end
 

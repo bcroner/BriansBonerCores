@@ -71,6 +71,9 @@ answers through paths of the same delay.
 | `rtl/cpu/*` | BriansRISCV; the L1s and tile take `SNOOP_K` snoop lanes |
 | `rtl/common/chip_periph.sv` | boot ROM, CLINT (now sized for 256 harts), UART |
 
+The package links (`rtl/link/die_port.sv`, `docs/PACKAGE.md`) have a crossbar
+port of their own after the cores', and doorbells are PLIC source 2.
+
 Parameters: `NUM_CORES` (power of 2, at most 256), `NCH`, `L3_SETS`,
 `L3_WAYS`, `SNOOP_K`.
 

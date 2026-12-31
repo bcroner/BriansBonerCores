@@ -26,12 +26,67 @@ other three (6 links per package). With the drive's x4 that is
   link, about 121 GB/s after FLIT overhead. A die reaches the other three at
   roughly 360 GB/s each way in all.
 - Inside one package the links are short traces on the substrate, so the PHYs
-  can run in a short-reach, low-power mode. On the AGI die the PHYs and
-  controllers are IP blocks next to the fabric; they are outside the RTL here
-  (see `docs/AGI_DIE.md`).
+  can run in a short-reach, low-power mode. The PHYs and controllers are IP;
+  the RTL here models the link the dies see through them (below).
 - Memory is not shared. Each die runs out of its own 64 GB, and dies exchange
   work and data over the links as PCIe peers (doorbells plus DMA), which is
   how the OS sees them too (below).
+
+### The links in RTL
+
+| File | |
+|---|---|
+| `rtl/link/die_link_dir.sv`, `die_link.sv` | a link: in order, credited, never drops a flit; width, latency and credits are parameters |
+| `rtl/link/die_port.sv` | a die's end of its three links: registers, doorbells, a copy engine, and a bus master that writes what arrives into the die's memory |
+| `rtl/link/die_stub.sv` | a stand-in for BriansSupercompute and BriansArch, whose RTL is in their own repositories: a small memory and a mailbox that answers, no compute |
+| `rtl/package/boner_package.sv` | the package: CPU die, AGI die, two stubs, six links |
+| `sw/link.h` | the software side |
+
+Dies are numbered 0 CPU, 1 AGI, 2 Supercompute, 3 BriansArch. A die's three
+links are numbered by the die at the other end, skipping itself: die *d*'s link
+*i* goes to die *i* if *i* < *d*, else *i* + 1 (`link_to()` in `sw/link.h`).
+
+A flit is a doorbell (one 64-bit word) or a 64-byte line with a byte mask. A
+die hands over work by writing the payload into the far die's memory and then
+ringing:
+
+- **When the doorbell is seen, the payload is there.** A link keeps its order,
+  and the port takes a doorbell only after memory has accepted every write
+  before it. The arriving writes keep the cores' L1s coherent on both dies.
+- **Doorbells are not lost or merged.** One waits per link in the port; the
+  next, and the writes behind it, wait in the link until software clears the
+  first. A die that never clears its doorbells stalls that link, not the others.
+- **A die cannot reach another die's devices.** An arriving write outside RAM
+  is dropped and sets an error flag. Inside RAM there is no protection yet:
+  any die may write anywhere in another's memory (an IOMMU's job).
+
+Registers, at 0x3000_0000 on both dies (64-bit accesses):
+
+| Offset | Name | |
+|---|---|---|
+| 0x000 | INFO | [7:0] links, [15:8] bytes in a line, [23:16] this die's number |
+| 0x008 | IRQ_PEND | bit *l*: doorbell from link *l*; bit 8: copy finished; bit 9: a write or a copy fell outside RAM. Write 1 to clear |
+| 0x010 | IRQ_EN | the events that interrupt |
+| 0x018 | HART_IRQ | which of harts 0–63 take the interrupt (AGI die; on the CPU die it is PLIC source 2) |
+| 0x020 + 8*l* | DB_WORD | the word of link *l*'s doorbell |
+| 0x080 / 0x088 / 0x090 | DMA_SRC / DMA_DST / DMA_LINES | copy engine: from here, to the far die, 64-byte lines |
+| 0x098 | DMA_BELL | the word to ring with after the last line |
+| 0x0A0 | DMA_CMD | bit 0 start, bit 1 ring at the end, [9:8] link; reads busy |
+| 0x100 + 0x40*l* | send bank | +0x00 address (or doorbell word), +0x08 data, +0x10 offset, +0x18 mask, +0x20 send (1 line, 2 doorbell; reads busy), +0x28 / +0x30 flits sent / taken |
+
+Checks (`make package-test`):
+
+| Check | Result |
+|---|---|
+| `make link`: two ports and a link, random traffic both ways, memory compared byte for byte at every doorbell, in three shapes (16 B/cycle, 64 B/cycle, and one with too few credits to run at full rate) | pass |
+| `make package-lint`: the whole package, every warning on | clean |
+| `make package-sw`: 2 CPU-die cores and the 4 AGI-die cores run `sw/pkg_cpu.c` and `sw/pkg_agi.c`; the AGI die's graph engine searches a Knowledge Bank the CPU die copied to it, a line goes round all four dies both ways, 40 doorbells pile up, a doorbell interrupts through the PLIC, a write at the other die's devices is refused | pass, at memory latency 100 and 7, with traffic on all 12 link directions |
+
+What it does not have yet is speed: the copy engine has one read in flight, and
+the receiver writes a line as eight doublewords, which caps a copy at 7 bytes
+per cycle even with an ideal memory. PCIe 6.0 x16 needs whole-line writes into
+the crossbar and many reads in flight. The links also run on the dies' clock
+here; on the chip each die has its own.
 
 ## Two tiers
 
@@ -112,6 +167,7 @@ the first targets; the phone is the stretch target.
 - The **BriansRISCV-256 CPU die**: RTL for 256 cores, the crossbar, store
   broadcast coherence and 2 GiB of L3, linted at full size and simulated
   with 8 cores (`docs/CPU_DIE.md`).
-- BriansArch and BriansSupercompute are their own repositories. Next come
-  the core features Linux needs (atomics, supervisor mode and an MMU), then
-  the package links.
+- The **package**: the two dies above and stand-ins for the other two, joined
+  by all six links and simulated together (above).
+- BriansArch and BriansSupercompute are their own repositories. To join the
+  package each needs a `die_port` on its fabric in place of its `die_stub`.
