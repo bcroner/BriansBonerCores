@@ -7,13 +7,18 @@
 //                per hart), mtime at +0xBFF8
 //   0x0C00_0000  PLIC (plic.sv): contexts 2h (M) and 2h+1 (S) of every hart;
 //                source 1 is the UART, sources 2.. come from ext_irq_i
-//   0x1000_0000  UART (16550-style): transmit holding register (byte 0),
-//                interrupt enable (byte 1: bit 1 = transmitter empty),
-//                interrupt identification (byte 2), line control (byte 3;
-//                with DLAB set, bytes 0 and 1 are the divisor latch), line
-//                status (byte 5: transmitter always empty, nothing received)
+//   0x1000_0000  UART (16550-style): byte 0 transmit holding / receive buffer
+//                (16-byte receive FIFO), byte 1 interrupt enable (bit 0
+//                received data, bit 1 transmitter empty), byte 2 interrupt
+//                identification / FIFO control (bit 1 empties the receive
+//                FIFO), byte 3 line control (with DLAB set, bytes 0 and 1 are
+//                the divisor latch), byte 4 modem control, byte 5 line status
+//                (bit 0 data ready, transmitter always empty),
+//                byte 6 modem status (CTS, DSR and DCD on), byte 7 scratch
 //   0x2000_0000  GPU controller registers  } forwarded to gpu_ctrl
 //   GPU_WIN      GPU group windows         }
+//   0x3000_0000  package link registers    } forwarded to the die's link
+//   0x4000_0000 - 0x7FFF_FFFF  windows onto the other dies } port (die_port.sv)
 // Anything else reads 0 and ignores writes.
 module chip_periph #(
     parameter int unsigned NUM_HARTS = 4,
@@ -44,6 +49,10 @@ module chip_periph #(
     output logic [7:0]           gm_wmask,
     input  logic                 gm_ack,
     input  logic [63:0]          gm_rdata,
+    // to the package link port (die_port)
+    output logic                 lk_req,
+    input  logic                 lk_ack,
+    input  logic [63:0]          lk_rdata,
     // interrupts
     output logic [NUM_HARTS-1:0] irq_msip,
     output logic [NUM_HARTS-1:0] irq_mtip,
@@ -54,6 +63,9 @@ module chip_periph #(
     // devices
     output logic                 uart_tx_valid,
     output logic [7:0]           uart_tx_data,
+    input  logic                 uart_rx_valid,
+    output logic                 uart_rx_ready,
+    input  logic [7:0]           uart_rx_data,
     output logic                 exit_valid,
     output logic [63:0]          exit_code
 );
@@ -73,10 +85,21 @@ module chip_periph #(
     logic [63:0] mtime;
     assign mtime_o = mtime;
 
-    // UART interrupt: transmitter empty, when enabled
-    logic [7:0] uart_ier, uart_lcr, uart_dll, uart_dlm;
-    wire        dlab = uart_lcr[7];
-    wire        uart_irq = uart_ier[1];
+    // UART: receive FIFO; interrupts for received data and transmitter empty
+    logic [7:0] uart_ier, uart_lcr, uart_dll, uart_dlm, uart_mcr, uart_scr;
+    logic [15:0][7:0] rxf;
+    logic [3:0] rx_h, rx_t;
+    logic [4:0] rx_n;
+    logic       uart_fe;
+    wire        dlab     = uart_lcr[7];
+    wire        rx_some  = rx_n != '0;
+    wire        rx_irq   = uart_ier[0] && rx_some;
+    wire        uart_irq = rx_irq || uart_ier[1];
+    wire        is_uart  = io_addr >= UART && io_addr < UART + 64'h100 && io_addr[7:3] == 5'd0;
+    wire        rx_pop   = io_req && !io_we && !io_line && is_uart && io_wmask[0] && !dlab && rx_some;
+    wire        rx_clr   = io_req && io_we && !io_line && is_uart && io_wmask[2] && io_wdata[17];
+    assign      uart_rx_ready = !rx_n[4];
+    wire        rx_push  = uart_rx_valid && uart_rx_ready;
 
     // PLIC
     wire          is_plic = io_addr >= PLIC && io_addr < PLIC + 64'h400_0000;
@@ -114,7 +137,10 @@ module chip_periph #(
     assign gm_addr  = io_addr;
     assign gm_wdata = io_wdata;
     assign gm_wmask = io_wmask;
-    assign io_ack   = io_req && (!is_gpu || gm_ack);
+    // a line read is an instruction fetch gone astray: it never reaches the link
+    wire  is_link   = io_addr[63:16] == 48'h3000 || io_addr[63:30] == 34'd1;
+    assign lk_req   = io_req && is_link && !io_line;
+    assign io_ack   = io_req && (is_gpu ? gm_ack : (!lk_req || lk_ack));
 
     always_comb begin
         io_rline = '0;
@@ -128,16 +154,20 @@ module chip_periph #(
                     if (64'(h) / 64'd2 == (coff >> 3)) io_rdata[(h % 2) * 32] = irq_msip[h];
             end else if (coff == 64'hBFF8) io_rdata = mtime;
             else if (coff < 64'hBFF8 && mtc_ok) io_rdata = mtimecmp[mtc_h];
-        end else if (io_addr >= UART && io_addr < UART + 64'h100 && io_addr[7:3] == 5'd0) begin
-            io_rdata = (64'h60 << 40) |                              // line status: transmitter empty
+        end else if (is_uart) begin
+            io_rdata = (64'(uart_scr) << 56) | (64'hB0 << 48) |          // scratch, modem status
+                       ({56'd0, 7'h30, rx_some} << 40) |                 // line status: transmitter empty
+                       (64'(uart_mcr) << 32) |
                        (64'(uart_lcr) << 24) |
-                       ({56'd0, uart_irq ? 8'h02 : 8'h01} << 16) |        // interrupt identification
+                       ({56'd0, {2{uart_fe}}, 2'd0, rx_irq ? 4'h4 : uart_ier[1] ? 4'h2 : 4'h1} << 16) |        // interrupt identification
                        ({56'd0, dlab ? uart_dlm : uart_ier} << 8) |
-                       {56'd0, dlab ? uart_dll : 8'h00};
+                       {56'd0, dlab ? uart_dll : rx_some ? rxf[rx_h] : 8'h00};
         end else if (is_plic) begin
             io_rdata = plic_rdata;
         end else if (is_gpu) begin
             io_rdata = gm_rdata;
+        end else if (lk_req) begin
+            io_rdata = lk_rdata;
         end
     end
 
@@ -154,6 +184,12 @@ module chip_periph #(
             uart_lcr      <= '0;
             uart_dll      <= '0;
             uart_dlm      <= '0;
+            uart_mcr      <= '0;
+            uart_scr      <= '0;
+            uart_fe       <= 1'b0;
+            rx_h          <= '0;
+            rx_t          <= '0;
+            rx_n          <= '0;
             exit_valid    <= 1'b0;
             exit_code     <= '0;
             /* verilator lint_off WIDTHCONCAT */   // 64 bits per hart
@@ -163,6 +199,15 @@ module chip_periph #(
             mtime         <= mtime + 64'd1;
             uart_tx_valid <= 1'b0;
             exit_valid    <= 1'b0;
+            if (rx_clr) begin
+                rx_h <= '0;
+                rx_t <= '0;
+                rx_n <= '0;
+            end else begin
+                if (rx_push) begin rxf[rx_t] <= uart_rx_data; rx_t <= rx_t + 4'd1; end
+                if (rx_pop)  rx_h <= rx_h + 4'd1;
+                rx_n <= rx_n + 5'(rx_push) - 5'(rx_pop);
+            end
             if (io_req && io_we && !is_gpu && !io_line) begin
                 if (io_addr >= CLINT && io_addr < CLINT + 64'h1_0000) begin
                     if (coff < 64'h4000) begin
@@ -172,7 +217,7 @@ module chip_periph #(
                         for (int b = 0; b < 8; b++)
                             if (io_wmask[b]) mtimecmp[mtc_h][b*8 +: 8] <= io_wdata[b*8 +: 8];
                     end
-                end else if (io_addr == UART && (|io_wmask[3:0])) begin
+                end else if (io_addr == UART && (|io_wmask)) begin
                     if (io_wmask[0]) begin
                         if (dlab) uart_dll <= io_wdata[7:0];
                         else begin
@@ -184,7 +229,10 @@ module chip_periph #(
                         if (dlab) uart_dlm <= io_wdata[15:8];
                         else      uart_ier <= io_wdata[15:8] & 8'h0F;
                     end
+                    if (io_wmask[2]) uart_fe  <= io_wdata[16];
                     if (io_wmask[3]) uart_lcr <= io_wdata[31:24];
+                    if (io_wmask[4]) uart_mcr <= io_wdata[39:32];
+                    if (io_wmask[7]) uart_scr <= io_wdata[63:56];
                 end else if (io_addr == FINISHER && io_wmask[0]) begin
                     if (io_wdata[15:0] == 16'h5555 || io_wdata[15:0] == 16'h3333) begin
                         exit_valid <= 1'b1;

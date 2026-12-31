@@ -37,9 +37,19 @@ jobs:
       - run: make cpu-test
       - run: make cpu-lint-full
 
-  linux:
-    name: Linux 6.6 boot on the CPU die RTL
+  package:
+    name: Four-die package, end to end
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $TOOLS
+      - run: make pkg-test
+      - run: make pkg-lint-full
+
+  linux:
+    name: SMP Linux 6.6 and BusyBox on the CPU die RTL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y $TOOLS gcc-riscv64-linux-gnu device-tree-compiler flex bison bc

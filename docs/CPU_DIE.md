@@ -18,7 +18,7 @@ its PCIe peers (`docs/PACKAGE.md`).
    |      |      |      |      ...      |      |      |                |
    |   128 memory pseudo-channels: 4 x 16 GB HBM, or LPDDR5X           |
    |   CLINT (256 harts), UART, boot ROM                               |
-   |   3 x PCIe x16 to the other dies, PCIe x4 to the 4 TB NVMe (IP)   |
+   |   link port to the other three dies (docs/LINKS.md); NVMe port (IP)|
    +------------------------------------------------------------------+
 ```
 
@@ -69,24 +69,25 @@ answers through paths of the same delay.
 | `rtl/cpu_die/cpu_xbar.sv` | per-slice arbitration, the store lanes, MMIO |
 | `rtl/agi/l3_slice.sv` | the L3 slice, shared with the AGI die |
 | `rtl/cpu/*` | BriansRISCV; the L1s and tile take `SNOOP_K` snoop lanes |
-| `rtl/common/chip_periph.sv` | boot ROM, CLINT (now sized for 256 harts), UART |
+| `rtl/common/chip_periph.sv` | boot ROM, CLINT (256 harts), PLIC, UART |
+| `rtl/pkg/die_port.sv` | the link port, with its own crossbar port for DMA |
 
-Parameters: `NUM_CORES` (power of 2, at most 256), `NCH`, `L3_SETS`,
+Parameters: `NUM_CORES` (at most 256), `NCH`, `L3_SETS`,
 `L3_WAYS`, `SNOOP_K`.
 
 ## Verification
 
 | Check | Configuration | Result |
 |---|---|---|
-| `make cpu-lint-full` | 256 cores, 8 lanes, 128 slices, 2 GiB L3 | clean (about 3.5 min, 11 GB) |
+| `make cpu-lint-full` | 256 cores, 8 lanes, 128 slices, 2 GiB L3 | clean (10 s; the die around an empty tile, whose body the next line checks) |
 | `make cpu-lint` | 8 cores, 2 lanes | clean |
 | `hello` | 8 harts | all 8 print in turn |
-| `smp_demo` | 8 harts, timer interrupts on hart 0 | 430 primes, 1,007 ticks |
+| `smp_demo` | 8 harts, timer interrupts on hart 0 | 430 primes, 1,148 ticks |
 | `coh_test` | 8 harts | token ring of 192 turns, 4 lines of false-shared bytes, 192 16-word messages; 0 errors |
 | `coh_test`, memory latency 1, 20, 100, 400 cycles | 8 harts, 2 lanes | 0 errors |
 | `coh_test`, one store lane | 8 harts, 1 lane | 0 errors |
 | `coh_test` with the snoop disconnected | mutation check | hangs and fails, as it should |
-| riscv-tests rv64ui/um/ua/mi/si, and rv64ui/um/ua under virtual memory | 8 harts | 187 / 187 (`make cpu-isa`) |
+| riscv-tests rv64ui/um/ua/uf/ud/uc/mi/si, and the user-level ones under virtual memory | 8 harts | 236 / 236 (`make cpu-isa`) |
 | `amo_test` | 8 harts | AMOADD, LR/SC lock, AMOSWAP lock, .W on both words, AMOOR/MAX/MINU: all exact |
 | `priv_test` | hart 0 | PLIC M and S contexts, delegation, Sv39, Svade faults (see `docs/CORE.md`) |
 
@@ -95,8 +96,9 @@ the time.
 
 ## What stands between this die and a Threadripper-class part
 
-The cores now have atomics, supervisor and user modes, Sv39 and a PLIC
-(`docs/CORE.md`), and Linux 6.6 boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in order:
+The cores are RV64GC with supervisor mode, Sv39, PMP and a PLIC
+(`docs/CORE.md`), and SMP Linux boots on the die's RTL (`docs/LINUX.md`). What
+is left for performance, in order:
 
 1. **Non-blocking caches and a private L2.** Each core has one memory
    transaction in flight and an 8 KB L1D, so it waits out every miss. A
@@ -105,5 +107,6 @@ The cores now have atomics, supervisor and user modes, Sv39 and a PLIC
 2. **Directory coherence.** With write-back L2s the store broadcast gives way
    to a directory at each L3 slice (MESI), which also removes the limit of
    `SNOOP_K` stores per cycle die-wide.
-3. **Floating point and vectors (F, D, V).** Workstation workloads are
-   largely floating point.
+3. **Out-of-order floating point, and vectors (V).** F and D are there, but at
+   the ROB head, one at a time. Workstation workloads are largely floating
+   point.

@@ -26,9 +26,8 @@ other three (6 links per package). With the drive's x4 that is
   link, about 121 GB/s after FLIT overhead. A die reaches the other three at
   roughly 360 GB/s each way in all.
 - Inside one package the links are short traces on the substrate, so the PHYs
-  can run in a short-reach, low-power mode. On the AGI die the PHYs and
-  controllers are IP blocks next to the fabric; they are outside the RTL here
-  (see `docs/AGI_DIE.md`).
+  can run in a short-reach, low-power mode. The PHYs and controllers are
+  vendor IP; the RTL here is everything above them (`docs/LINKS.md`).
 - Memory is not shared. Each die runs out of its own 64 GB, and dies exchange
   work and data over the links as PCIe peers (doorbells plus DMA), which is
   how the OS sees them too (below).
@@ -107,11 +106,21 @@ the first targets; the phone is the stretch target.
 ## What is in this repository now
 
 - This specification.
+- The **package** itself: `rtl/pkg/bonercores_pkg.sv`, four dies and the six
+  links between them, simulated together with software running on the CPU die
+  and firmware on the AGI die (`docs/LINKS.md`, `make pkg-test`).
 - The **BriansAGIOptimizer die**: RTL for its CPU cluster, L3, RZN engine and
-  graph engine, simulated end to end (`docs/AGI_DIE.md`).
-- The **BriansRISCV-256 CPU die**: RTL for 256 cores, the crossbar, store
-  broadcast coherence and 2 GiB of L3, linted at full size and simulated
-  with 8 cores (`docs/CPU_DIE.md`).
-- BriansArch and BriansSupercompute are their own repositories. Next come
-  the core features Linux needs (atomics, supervisor mode and an MMU), then
-  the package links.
+  graph engine (`docs/AGI_DIE.md`).
+- The **BriansRISCV-256 CPU die**: RTL for 256 RV64GC cores, the crossbar, store
+  broadcast coherence and 2 GiB of L3 (`docs/CPU_DIE.md`). SMP Linux boots on
+  it to a shell (`docs/LINUX.md`).
+- The **Supercompute** and **BriansArch** dies as working stand-ins:
+
+| Die | In this package's RTL | The full die |
+|---|---|---|
+| Supercompute | one BonerCore cluster with its CDCL engine, no memory of its own | bcroner/BriansSupercompute: 65,536 workers, 64 GB |
+| BriansArch | one 16 × 16 NAND compute tile, no memory of its own | bcroner/BriansArch: groups of 65,536 NAND gates |
+
+What is not in RTL: the PCIe controllers and PHYs, the NVMe ports, the memory
+controllers and PHYs, the power domains, and everything about the low-power
+tier except that it is the same logic.

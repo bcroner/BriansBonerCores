@@ -1,7 +1,9 @@
 // BriansChip L1 instruction cache: direct-mapped, 64-byte lines.
 //
 // Fetch side: the words from fetch_addr_i to the end of its line (at most
-// DECODE_WIDTH of them), combinationally, with ready_o = hit. On a miss the
+// DECODE_WIDTH + 1 of them), combinationally, with ready_o = hit. A second
+// port reads one word at fetch2_addr_i: the upper half of a 32-bit instruction
+// that runs into the next line or page (looked up once the first hits). On a miss the
 // line is requested on the tile bus (held until granted) and installed when it
 // arrives; fetch retries. Every address is cacheable (the boot ROM too).
 //
@@ -20,9 +22,13 @@ module l1i_cache
 
     input  logic [XLEN-1:0]         fetch_addr_i,
     input  logic                    fetch_en_i,      // fetch_addr_i is a valid physical address
-    output logic [31:0]             rdata_o  [DECODE_WIDTH],
+    output logic [31:0]             rdata_o  [DECODE_WIDTH+1],
     output logic                    ready_o,
-    output logic [$clog2(DECODE_WIDTH+1)-1:0] count_o,
+    output logic [$clog2(DECODE_WIDTH+2)-1:0] count_o,
+    input  logic [XLEN-1:0]         fetch2_addr_i,
+    input  logic                    fetch2_en_i,
+    output logic [31:0]             rdata2_o,
+    output logic                    ready2_o,
 
     output logic                    bus_req_o,
     output logic [63:0]             bus_addr_o,
@@ -36,7 +42,7 @@ module l1i_cache
 );
     localparam int unsigned IB = $clog2(LINES);
     localparam int unsigned TB = 64 - 6 - IB;
-    localparam int unsigned CW = $clog2(DECODE_WIDTH + 1);
+    localparam int unsigned CW = $clog2(DECODE_WIDTH + 2);
 
     logic [LINES-1:0] valid;
     logic [TB-1:0]    tag  [LINES];
@@ -45,13 +51,17 @@ module l1i_cache
     wire [IB-1:0] idx = fetch_addr_i[6 +: IB];
     wire [TB-1:0] atg = fetch_addr_i[63 -: TB];
     wire          hit = valid[idx] && tag[idx] == atg;
+    wire [IB-1:0] idx2 = fetch2_addr_i[6 +: IB];
+    wire          hit2 = valid[idx2] && tag[idx2] == fetch2_addr_i[63 -: TB];
+    assign ready2_o = hit2;
+    assign rdata2_o = data[idx2][32 * 32'(fetch2_addr_i[5:2]) +: 32];
 
     always_comb begin
         int unsigned w0, left;
         w0   = 32'(fetch_addr_i[5:2]);          // first 32-bit word in the line
         left = 16 - w0;
-        count_o = CW'(left < DECODE_WIDTH ? left : DECODE_WIDTH);
-        for (int i = 0; i < int'(DECODE_WIDTH); i++)
+        count_o = CW'(left < DECODE_WIDTH + 1 ? left : DECODE_WIDTH + 1);
+        for (int i = 0; i < int'(DECODE_WIDTH) + 1; i++)
             rdata_o[i] = (w0 + 32'(i) < 16) ? data[idx][(w0 + 32'(i)) * 32 +: 32] : 32'h0000_0013;   // nop past the line
     end
     assign ready_o = hit;
@@ -59,8 +69,10 @@ module l1i_cache
     // refill in flight
     logic        pend, poison;
     logic [63:0] p_addr;
-    wire  [63:0] miss_addr = {fetch_addr_i[63:6], 6'd0};
-    assign bus_req_o  = pend || (fetch_en_i && !hit);
+    wire         miss1 = fetch_en_i && !hit;
+    wire         miss2 = fetch_en_i && hit && fetch2_en_i && !hit2;
+    wire  [63:0] miss_addr = miss2 ? {fetch2_addr_i[63:6], 6'd0} : {fetch_addr_i[63:6], 6'd0};
+    assign bus_req_o  = pend || miss1 || miss2;
     assign bus_addr_o = pend ? p_addr : miss_addr;
     logic touch;
     always_comb begin

@@ -1,12 +1,15 @@
 # The BriansRISCV core in BriansBonerCores
 
-ISA: **RV64IMA + Zicsr + Zifencei, M, S and U modes, Sv39**. That is the set
-Linux needs, apart from floating point (F/D, which Linux can do without with a
-soft-float userland, and which come later). The AGI die builds the same core
-with `EXT_A = 0`, because its cluster bus has no atomics; it has the
-privilege modes and the MMU.
+ISA: **RV64GC (IMAFDC) + Zicsr + Zifencei, M, S and U modes, Sv39, PMP**: what
+stock 64-bit RISC-V Linux user space is built for. The AGI die builds the same
+core with `EXT_A = 0`, because its cluster bus has no atomics.
 
-Everything is done in order at the ROB head, so it stays precise.
+F, D, C, PMP and the in-core page-table walker come from the controller core of
+bcroner/BriansSupercompute, which grew out of this one; the multi-cycle memory
+bus, the atomics and the coherent L1s are this repository's.
+
+Loads, stores, atomics, CSRs and floating point are performed in order at the
+ROB head, so everything stays precise.
 
 ## Privilege and CSRs (`rob_640.sv`)
 
@@ -24,26 +27,44 @@ Everything is done in order at the ROB head, so it stays precise.
   by mode. A CSR access from too low a mode is an illegal instruction.
 - `satp` takes Bare or Sv39 (no ASIDs). Writing it, SFENCE.VMA, MRET and SRET
   flush the pipeline.
-- No PMP: the PMP CSRs read zero. `menvcfg` and `senvcfg` read zero.
+- PMP: 16 entries, 4-byte granularity, OFF / TOR / NA4 / NAPOT, with locking.
+  Fetches, data accesses and page-table reads are all checked. S and U modes
+  have no access until M-mode grants it.
 - Once a load, store or atomic at the head has been sent, the head waits for
   it, even for an interrupt, so an AMO is never performed twice.
 
-## Virtual memory (`mmu.sv`, in the tile)
+## Virtual memory (`tlb_sv39.sv`, and the walker in `rob_640.sv`)
 
-- A 16-entry ITLB in front of the L1I and a 16-entry DTLB in front of the
-  L1D, both fully associative, holding 4 KB, 2 MB and 1 GB pages.
-- One hardware page-table walker shared by both, reading PTEs with 8-byte
-  uncached reads through the tile's bus, so it sees every store the cores
-  have made. Data misses are walked first.
+- One 16-entry fully associative TLB for 4 KB, 2 MB and 1 GB pages, with ports
+  for fetch, for the second half of an instruction that crosses a page, and for
+  the ROB head.
+- Data addresses are translated at the head. On a miss the walker reads the
+  PTEs through the L1D, which the store snoops keep current.
+- Fetch does not walk. When it cannot translate its pc it sends a marker down
+  the pipeline; at the head the marker walks, then fetch starts again. So a
+  wrong-path fetch never causes a walk or a fault.
 - Permissions are checked on every access from the cached PTE bits and the
   current mode, SUM and MXR. MPRV applies MPP to loads and stores.
 - A and D are not set by hardware (Svade): a clear A bit, or a store to a
-  page with D clear, is a page fault and the OS sets the bit. Linux does
-  this.
+  page with D clear, is a page fault and the OS sets the bit. Linux does this.
 - Faults: invalid or reserved PTEs, a misaligned superpage, a non-canonical
-  address, or permissions. Instruction faults reach the ROB as a fault uop,
-  and fetch then waits for the flush.
-- SFENCE.VMA flushes both TLBs and discards a walk in progress.
+  address, permissions, or a page table outside memory (access fault).
+- SFENCE.VMA and writes to `satp` flush the TLB.
+
+## Compressed instructions (`fetch_10wide.sv`, `l1i_cache.sv`)
+
+Fetch parses 16- and 32-bit instructions out of up to 11 words per cycle and
+expands the short ones, so the rest of the core sees 32-bit instructions and a
+length. A 32-bit instruction may run into the next cache line or page: the L1I
+has a second port for its upper half, and both halves are translated and
+checked on their own.
+
+## Floating point (`fpu.sv`)
+
+Single and double precision with fused multiply-add, all five rounding modes,
+exception flags and subnormals. Everything takes one cycle at the head except
+division and square root (about 65). `mstatus.FS` gates it, so Linux saves FP
+state only for processes that use it.
 
 ## Atomics
 
@@ -64,18 +85,18 @@ crossbar (`cpu_xbar.sv`):
 ## Devices
 
 - **PLIC** at 0x0C00_0000 (standard layout): 32 sources and two contexts per
-  hart (M, S). Source 1 is the UART; sources 2–31 come from the package's
-  other dies.
-- **UART:** a 16550-style subset (transmit, IER, IIR, LSR) with a
-  transmitter-empty interrupt.
+  hart (M, S). Source 1 is the UART, source 2 the package link port
+  (`docs/LINKS.md`), 3–31 are free.
+- **UART:** a 16550-style UART with a 16-byte receive FIFO and
+  received-data and transmitter-empty interrupts.
 - **CLINT** as before; `mtime` also drives the cores' `time` CSR.
 
 ## Verification
 
 | Test | Where | Result |
 |---|---|---|
-| riscv-tests rv64ui, rv64um, rv64ua, rv64mi, rv64si (-p) | CPU die, 8 harts | pass |
-| rv64ui, rv64um, rv64ua under virtual memory (-v: an S-mode kernel demand-pages the test, which runs in U-mode; the other harts hammer memory with AMOs) | CPU die | pass |
+| riscv-tests rv64ui, rv64um, rv64ua, rv64uf, rv64ud, rv64uc, rv64mi, rv64si (-p) | CPU die, 8 harts | pass |
+| rv64ui, um, ua, uf, ud, uc under virtual memory (-v: an S-mode kernel demand-pages the test, which runs in U-mode; the other harts hammer memory with AMOs) | CPU die | pass |
 | the same without rv64ua | AGI die | pass |
 | `priv_test` | CPU die | pass: PLIC in the M context, threshold masking; delegation to S-mode; Sv39 with superpages and a 3-level walk; an A-bit fault fixed and retried; an unmapped page; a PLIC interrupt in the S context under translation; ECALL back to M |
 | `amo_test` | CPU die, 8 harts | pass: AMOADD, an LR/SC lock, an AMOSWAP lock, AMOADD.W on both words of a doubleword, AMOOR / AMOMAX / AMOMINU |
@@ -88,6 +109,8 @@ from it.
 
 ## Not yet
 
-- Floating point (F, D), compressed instructions (C), vectors (V).
-- PMP and ASIDs.
-- A UART that receives (Linux boots and runs `/init`; see `docs/LINUX.md`).
+- Vectors (V), and out-of-order floating point: FP instructions wait for the
+  ROB head, so FP code runs at one operation per cycle at best.
+- ASIDs, and hardware A/D updates.
+- Debug triggers; misaligned loads and stores trap instead of being done in
+  hardware.

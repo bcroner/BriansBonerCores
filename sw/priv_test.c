@@ -45,9 +45,12 @@ static volatile uint64_t page_b[512] __attribute__((aligned(4096)));
 
 static volatile uint64_t m_irqs, m_bad, s_irqs, s_bad, a_faults, bad_faults, ecall_seen, step;
 
+// length of the instruction at pc (compressed ones are 2 bytes)
+static uint64_t ilen(uint64_t pc) { return (*(volatile uint16_t *)pc & 3) == 3 ? 4 : 2; }
+
 static uint64_t pte(uint64_t pa, uint64_t bits) { return ((pa >> 12) << 10) | bits; }
 
-__attribute__((interrupt("machine"))) static void m_trap(void) {
+__attribute__((interrupt("machine"), aligned(4))) static void m_trap(void) {
     uint64_t cause = CSRR(mcause);
     if (cause == ((1ull << 63) | 11)) {                     // M external interrupt
         uint32_t id = *PLIC_CLAIM(0);
@@ -60,11 +63,11 @@ __attribute__((interrupt("machine"))) static void m_trap(void) {
         CSRS(mstatus, 3ull << 11);
     } else {
         m_bad = 100 + cause;
-        CSRW(mepc, CSRR(mepc) + 4);
+        CSRW(mepc, CSRR(mepc) + ilen(CSRR(mepc)));
     }
 }
 
-__attribute__((interrupt("supervisor"))) static void s_trap(void) {
+__attribute__((interrupt("supervisor"), aligned(4))) static void s_trap(void) {
     uint64_t cause = CSRR(scause), tval = CSRR(stval);
     if (cause == ((1ull << 63) | 9)) {                      // S external interrupt
         uint32_t id = *PLIC_CLAIM(1);
@@ -76,10 +79,10 @@ __attribute__((interrupt("supervisor"))) static void s_trap(void) {
         __asm__ volatile("sfence.vma" ::: "memory");        // and retries
     } else if ((cause == 13 || cause == 15) && (tval & ~0xFFFull) == VA_BAD) {
         bad_faults++;
-        CSRW(sepc, CSRR(sepc) + 4);                         // skip the access
+        CSRW(sepc, CSRR(sepc) + ilen(CSRR(sepc)));          // skip the access
     } else {
         s_bad = 100 + cause;
-        CSRW(sepc, CSRR(sepc) + 4);
+        CSRW(sepc, CSRR(sepc) + ilen(CSRR(sepc)));
     }
 }
 
@@ -168,6 +171,8 @@ int main(uint64_t hart) {
     CSRW(medeleg, (1ull << 12) | (1ull << 13) | (1ull << 15));
     CSRC(mstatus, 3ull << 11);
     CSRS(mstatus, 1ull << 11);                              // MPP = S
+    CSRW(pmpaddr0, ~0ull >> 10);          // PMP: S and U may use all of memory (one NAPOT region, RWX)
+    CSRW(pmpcfg0, 0x1F);
     CSRW(mepc, (uint64_t)&s_main);
     __asm__ volatile("mret");
     for (;;) {}

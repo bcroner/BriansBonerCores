@@ -1,70 +1,67 @@
 # Linux on the BriansRISCV-256 CPU die
 
-Linux 6.6 boots on the CPU die's RTL in Verilator, from reset to a user-space
-program and back to power-off, in **41.6 million cycles**: about five
-minutes of simulation on one host core. The full console output is in
-[`linux/boot.log`](../linux/boot.log).
+Linux 6.6 boots **SMP** on the CPU die's RTL in Verilator, from reset to an
+interactive BusyBox shell on the UART, and back to power-off. The full
+console session is in [`linux/boot.log`](../linux/boot.log).
 
 ```
-make linux-image   # OpenSBI v1.5.1 + Linux v6.6 + device tree -> build/linux/fw_payload.elf
-make linux-sim     # a 1-core CPU die simulator
-make linux-boot    # boot; console on stdout, progress on stderr
+make linux-image   # OpenSBI v1.5.1 + Linux v6.6 + BusyBox + device tree -> build/linux/fw_payload.elf
+make linux-sim     # the CPU die simulator with 2 cores
+make linux-boot    # boot, type linux/console.txt at the shell, check the answers
+make linux-boot LINUX_CORES=4      # after removing build/linux and obj_linux
 ```
 
 Needs `riscv64-linux-gnu-gcc` (GCC 14 or older: Linux 6.6 does not build with
-GCC 15), `dtc`, `flex`, `bison`, `bc` and Verilator 5.
-CI does all three on every push.
+GCC 15) with its static C library, `dtc`, `flex`, `bison`, `bc`, `python3` and
+Verilator 5. CI does all of it on every push.
 
 ## What runs
 
 | Stage | Mode | What it shows about the hardware |
 |---|---|---|
-| OpenSBI v1.5.1, generic platform | M | finds the base ISA `rv64ima` and priv spec 1.12, no PMP; sets up the PLIC, the CLINT (`aclint-mswi`, `aclint-mtimer` at 10 MHz), the 8250 UART console and `syscon-poweroff`; delegates to S-mode |
-| Linux 6.6 (tinyconfig + `linux/kernel.config`) | S | Sv39 paging (4- and 5-level probed, not present), the riscv-intc and the PLIC (31 sources, 2 contexts), the SBI timer and console, no ASIDs |
-| `/init` (`linux/init.S`, no C library) | U | system calls, `mount` of `/proc`, reading `/proc/cpuinfo`, then `reboot(POWER_OFF)` |
+| OpenSBI v1.5.1, generic platform | M | finds `rv64imafdc` and the PMP, protects itself with it, sets up the PLIC, the CLINT, the UART and power-off, holds the second hart until Linux asks for it (HSM) |
+| Linux 6.6 SMP (tinyconfig + `linux/kernel.config`) | S | Sv39 paging, both harts online, IPIs and TLB shootdowns through the CLINT, a timer per hart, the 8250 driver on the PLIC, FPU state per process |
+| BusyBox (static, glibc, rv64gc) | U | stock compiled user space: compressed code, hardware floating point, atomics, signals and job control |
+| the shell session (`linux/console.txt`) | U | typed into the UART's receive FIFO by the testbench, one line per prompt |
 | power-off | S → M | SBI system reset → OpenSBI → the test device at 0x100000 → the testbench reports PASS |
 
 ```
-Hello from Linux user space on BriansRISCV!
-
-processor	: 0
-hart		: 0
-isa		: rv64ima_zicsr_zifencei
-mmu		: sv39
-
-/init: powering off
-[    2.404465] reboot: Power down
-fw_payload.elf               PASS  41554117 cycles
+[    0.469812] smp: Brought up 1 node, 2 CPUs
+...
+# nproc
+2
+# awk 'BEGIN { printf "pi %.15f  e %.15f  sqrt2 %.15f\n", 4*atan2(1,1), exp(1), sqrt(2) }'
+pi 3.141592653589793  e 2.718281828459045  sqrt2 1.414213562373095
+# for c in 1 2; do taskset $c awk ... & done; wait
+cpu mask 1: zeta(2) ~ 1.644434191827
+cpu mask 2: zeta(2) ~ 1.644434191827
 ```
+
+`make linux-boot` fails unless both CPUs come up, those digits are right, each CPU
+computes the sum, and the machine powers off.
 
 ## The configuration
 
-- **Simulated die:** 1 core (the full 10-wide, 640-entry-ROB BriansRISCV),
-  4 memory channels, a 2 MiB L3, memory latency 100 cycles. The core runs
-  the boot at an IPC of about 1, and the simulator at about 120,000–160,000
-  cycles per second.
-- **Device tree** (`linux/briansriscv.dts`): 256 MB of the die's memory,
-  `riscv,isa = "rv64ima_zicsr_zifencei"`, Sv39, the CLINT, the PLIC, the UART
-  (ns16550a) and the test device. The timebase is 10 MHz and `mtime` counts
-  clock cycles, so one second of Linux time is 10 million cycles. The map
-  matches QEMU's `virt` machine, so the same image also boots there
-  (`-M virt -cpu rv64,c=false,f=false,d=false,...`), which is a quick check of
-  the software side.
-- **Kernel:** no compressed instructions, no FPU, no SMP, console through
-  SBI (`earlycon=sbi console=hvc0`), a built-in initramfs. `no4lvl` skips
-  the Sv48/Sv57 probes.
-
-## Changes to the platform for this
-
-- UART: the line control register and the divisor latch (DLAB), so
-  OpenSBI's 8250 init doesn't print its divisor as a character.
-- The CPU die and its crossbar can be built with a single core.
-- The testbench prints progress (`+progress=N`).
+- **Simulated die:** 2 cores (the full 10-wide, 640-entry-ROB BriansRISCV),
+  4 memory channels, a 2 MiB L3, memory latency 100 cycles. The whole session
+  takes 113 million cycles; the simulator runs 30,000 to 70,000 cycles per
+  second depending on the host.
+- **Device tree** (`linux/mkdts.py N`): N harts, 256 MB of the die's memory,
+  the CLINT, the PLIC, the UART (ns16550a) and the test device. The timebase is
+  given as 10 MHz and `mtime` counts clock cycles, so one second of Linux time
+  is 10 million cycles.
+- **Kernel:** SMP for up to 256 CPUs, FPU, compressed instructions, console on
+  the interrupt-driven 16550 (`earlycon=sbi console=ttyS0`), a built-in
+  initramfs. `no4lvl` skips the Sv48/Sv57 probes.
+- **BusyBox:** a small static set of applets (`linux/busybox.config`), pinned by
+  commit.
 
 ## What next
 
-- **More harts:** boot with SMP (OpenSBI's HSM, Linux's IPIs through the
-  CLINT), on 2, 4 and 8 cores.
-- **A shell:** a UART that receives (RX FIFO, interrupt through the PLIC) and
-  BusyBox, for an interactive console.
-- **Floating point,** so stock distribution user spaces run.
+- **More harts:** the kernel and the device tree take up to 256; the simulator is
+  the limit.
+- **Drivers for the other dies:** the link port (`docs/LINKS.md`) is reachable from
+  Linux through `/dev/mem`; a driver would give the doorbells and the DMA engine
+  a proper interface.
+- **Storage and a distribution:** an NVMe port, then Debian riscv64, which
+  needs exactly this ISA.
