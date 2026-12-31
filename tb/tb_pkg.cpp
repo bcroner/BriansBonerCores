@@ -21,7 +21,7 @@
 
 using Line = std::array<uint32_t, 16>;
 static constexpr uint64_t RAM_BASE = 0x80000000ull;
-static constexpr unsigned NCH = 4, CAW = 28;      // 64 GB over 4 pseudo-channels
+static constexpr unsigned NCH = 4, CAW = 27;      // 32 GB over 4 pseudo-channels
 
 static uint64_t field(const uint32_t* w, unsigned lo, unsigned n) {
     uint64_t v = 0;

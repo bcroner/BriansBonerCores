@@ -8,13 +8,15 @@ BDECAD, from phones to mini-ITX workstations.
 | **BriansAGIOptimizer** | RZNAI_AGI: integer network, Knowledge Bank, BFS planner; ~2.5 GiB of L3 | here, `rtl/agi/` |
 | **BriansRISCV-256** | 256 BriansRISCV cores (RV64GC), 2 GiB of L3; SMP Linux boots here | here, `rtl/cpu_die/`, `rtl/cpu/` |
 | **BriansSupercompute** | 3SAT acceleration for getfactors | here, the BonerCore accelerator (`rtl/boner_*`); full die in bcroner/BriansSupercompute |
-| **BriansArch** | graphics and the AGSI utility language | here, one NAND compute tile (`rtl/arch/`); full die in bcroner/BriansArch |
+| **BriansArch** | general GPU computing and the AGSI utility language | here, one NAND compute tile (`rtl/arch/`); full die in bcroner/BriansArch |
 
 The package itself is `rtl/pkg/bonercores_pkg.sv`: the four dies and the six links
 between them, running software together in simulation.
 
-Every die has 64 GB of memory (4 × 16 GB) and its own 4 TB NVMe, and talks to
-the other three over PCIe x16: 256 GB and 16 TB per package. Two tiers of the
+Every die has 32 GB of memory (4 × 8 GB) and its own 4 TB NVMe, and talks to
+the other three over PCIe x16: 128 GB and 16 TB per package. A second package, two BriansOmnibus CPUs
+and two BWGFGPU graphics dies in bcroner/BriansChip, adds 128 GB and drives the
+screens; the BriansArch die holds the link to it. Two tiers of the
 same silicon: low power (LPDDR5X, low clocks) for phones, tablets, laptops and
 robot brains, and high power (HBM, high clocks) for mini-ITX with a custom
 80 Plus Platinum 1,600 W supply. Full Linux on all of them, with an

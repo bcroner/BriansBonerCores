@@ -1,7 +1,7 @@
 # BriansRISCV-256 CPU die
 
 The CPU die of a BriansBonerCores package: 256 BriansRISCV cores, 2 GiB of
-L3, 64 GB of memory behind 128 pseudo-channels, and the links to the other
+L3, 32 GB of memory behind 128 pseudo-channels, and the links to the other
 three dies. Linux boots here; the AGI, BriansArch and Supercompute dies are
 its PCIe peers (`docs/PACKAGE.md`).
 
@@ -16,7 +16,7 @@ its PCIe peers (`docs/PACKAGE.md`).
    |      |      |      |      ...      |      |      |                |
    |   L3 slice x 128 (16 MiB each, 16-way, write-back)  = 2 GiB       |
    |      |      |      |      ...      |      |      |                |
-   |   128 memory pseudo-channels: 4 x 16 GB HBM, or LPDDR5X           |
+   |   128 memory pseudo-channels: 4 x 8 GB HBM, or LPDDR5X            |
    |   CLINT (256 harts), UART, boot ROM                               |
    |   link port to the other three dies (docs/LINKS.md); NVMe port (IP)|
    +------------------------------------------------------------------+

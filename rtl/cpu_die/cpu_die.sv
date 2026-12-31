@@ -8,7 +8,7 @@
 //   L3       one write-back slice per HBM pseudo-channel (l3_slice.sv):
 //            NCH x L3_SETS x L3_WAYS x 64 bytes; at full size
 //            128 x 16384 x 16 x 64 B = 2 GiB
-//   Memory   NCH pseudo-channel ports (64 GB: 4 x 16 GB HBM stacks, or LPDDR5X
+//   Memory   NCH pseudo-channel ports (32 GB: 4 x 8 GB HBM stacks, or LPDDR5X
 //            on the low-power tier through the same ports)
 //   Atomics  LR/SC reservations and AMOs at the crossbar and L3 slices
 //   Devices  boot ROM, CLINT for every hart, PLIC (an M and an S context per
@@ -29,7 +29,7 @@ module cpu_die
     parameter int unsigned L3_WAYS   = 16,
     parameter int unsigned SNOOP_K   = 8,
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,      // 64 GB
+    parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,      // 32 GB
     localparam int unsigned M        = NUM_CORES + 1,          // crossbar masters: the tiles, then the link port
     localparam int unsigned TW       = $clog2(M),
     localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))

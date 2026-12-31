@@ -12,6 +12,8 @@ software sees, and what the dies exchange.
 | `rtl/pkg/die_link_pkg.sv` | the packets |
 | `rtl/pkg/line_to_words.sv` | DMA line writes as the CPU die's 8-byte snooped stores |
 | `rtl/pkg/sc_die.sv` | the Supercompute die: BonerCore behind its link port |
+| `rtl/pkg/pkg_gateway.sv` | the link to package 2, between the BriansArch die and its links |
+| `rtl/pkg/pkg_link_pkg.sv`, `pkg_fifo.sv` | package 2's packets and queue; the same files as in bcroner/BriansChip `rtl/pkg2` |
 | `rtl/pkg/arch_die.sv` | the BriansArch die: a compute tile behind its link port |
 | `sw/link.h` | the registers in C |
 
@@ -66,6 +68,33 @@ A read of a die's own window, of a link that is down, or of something that is
 not there returns all ones, as on PCIe. A DMA to a die that has no memory ends
 with the error bit.
 
+## The second package
+
+Package 2 (bcroner/BriansChip, `docs/PACKAGE2.md`) holds dies 4 and 5, BriansOmnibus, and
+6 and 7, BWGFGPU. Its link ends at the BriansArch die's gateway, which translates
+both ways.
+
+**From this package.** A global address is bit 47, the die number in bits 46:44, and
+the address that die uses itself.
+
+- DMA with peer 3 (BriansArch) and a global address moves a package 2 die's memory.
+- The upper half of the BriansArch window, `0x7800_0000` to `0x7FFF_FFFF`, shows 128 MB of any
+  package 2 die, one doubleword at a time: its memory, or a BWGFGPU's registers. Each die picks its own 128 MB by
+  writing the global address, a multiple of 128 MB, to `0x7700_0000`.
+- Package 2 dies have no doorbells: leave a message in their memory.
+
+**From package 2.** Bits 43:42 of the global address say what in the die is meant:
+0 memory, 1 accelerator registers (the peer window above), 2 doorbell. The doorbell
+arrives as BriansArch's.
+
+The gateway carries one request each way at a time. A write to package 2 is
+performed before the next one starts, so a message written after a DMA push finds
+the data in place. A write into this package counts as done once it is on its link:
+what package 2 sends the same die afterwards comes after it, but another die may be
+told first. Read something back to be sure.
+
+A global address in this package reads all ones and sets the error bit of a DMA.
+
 ## Limits
 
 - **The dies trust each other.** A peer can read and write all of another die's
@@ -75,6 +104,8 @@ with the error bit.
   push reads a line, sends it, and reads the next, so it uses a fraction of
   the link: 4,136 bytes take 545 cycles in the test, about 8 bytes per cycle
   of the link's 64.
+- The gateway trusts package 2 as the dies trust each other, and moves one line per
+  round trip.
 - A mailbox holds one value. Senders that ring faster than the receiver looks
   need a queue in memory, with the doorbell only saying "look".
 - All dies share one clock in the RTL.
@@ -98,3 +129,8 @@ After every DMA the whole destination area is compared with a model.
 | BriansArch | four random 256-gate NAND programs; all 1,024 result bits equal a C model; units reused |
 | errors | DMA to dies without memory, unaligned DMA, a missing register; the engine works afterwards |
 | interrupt | a doorbell taken through the PLIC |
+
+`make pkg8` in bcroner/BriansChip runs `sw/pkg_test.c` again with package 2 attached and
+busy: its CPUs load and read BriansArch, exchange blocks and doorbells with the AGI die and run
+CDCL solves, while the CPU die reaches BWGFGPU registers and the memory of both kinds of
+package 2 die through the gateway.

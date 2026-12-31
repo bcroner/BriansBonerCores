@@ -5,7 +5,7 @@ One package, four dies, one of each:
 | Die | Job | Source |
 |---|---|---|
 | **BriansAGIOptimizer** | RZNAI_AGI: integer network, Knowledge Bank, BFS planner; ~2.5 GiB L3 | this repo, `rtl/agi/` |
-| **BriansArch** | graphics and the AGSI utility language (NAND-group programs) | bcroner/BriansArch |
+| **BriansArch** | general GPU computing and the AGSI utility language (NAND-group programs) | bcroner/BriansArch |
 | **BriansSupercompute** | 3SAT acceleration (getfactors) | bcroner/BriansChip as the base |
 | **BriansRISCV-256** | 256 BriansRISCV cores, the Threadripper-class CPU die | bcroner/BriansRISCV |
 
@@ -13,8 +13,15 @@ Every die has its own memory and its own drive:
 
 | Per die | Per package |
 |---|---|
-| 64 GB (4 × 16 GB) | 256 GB |
+| 32 GB (4 × 8 GB) | 128 GB |
 | 4 TB NVMe, attached directly (PCIe x4) | 16 TB |
+
+This is package 1 of two. Package 2 holds two BriansOmnibus CPUs and two
+BWGFGPU graphics dies, 32 GB each, and drives the screens; its specification
+and RTL are in
+[bcroner/BriansChip](https://github.com/bcroner/BriansChip/blob/second-package/docs/PACKAGE2.md).
+One link joins the two, at the BriansArch die (`rtl/pkg/pkg_gateway.sv`,
+`docs/LINKS.md`). The eight dies hold 256 GB together.
 
 ## Die-to-die links
 
@@ -28,7 +35,7 @@ other three (6 links per package). With the drive's x4 that is
 - Inside one package the links are short traces on the substrate, so the PHYs
   can run in a short-reach, low-power mode. The PHYs and controllers are
   vendor IP; the RTL here is everything above them (`docs/LINKS.md`).
-- Memory is not shared. Each die runs out of its own 64 GB, and dies exchange
+- Memory is not shared. Each die runs out of its own 32 GB, and dies exchange
   work and data over the links as PCIe peers (doorbells plus DMA), which is
   how the OS sees them too (below).
 
@@ -39,7 +46,7 @@ Same four dies, same software, two packages:
 | | Low power ("mobile") | High power ("mini-ITX") |
 |---|---|---|
 | Uses | smartphones, tablets, laptops, robot brains | desktop / workstation |
-| Memory | LPDDR5X, 4 × 16 GB per die | HBM, 4 × 16 GB stacks per die |
+| Memory | LPDDR5X, 4 × 8 GB per die | HBM, 4 × 8 GB stacks per die |
 | Clocks | low, wide voltage-frequency range | high |
 | Links | PCIe 6.0 short reach, link-state L1 when idle | PCIe 6.0 full speed |
 | Power budget | phone ≈ 6 W sustained, tablet ≈ 10–15 W, laptop ≈ 30–60 W | 1,000–1,200 W package |
@@ -63,8 +70,8 @@ Same silicon, gated hard:
   sits in its own power domain. An idle die is off except its link and memory
   self-refresh; a die is woken by a doorbell from another die.
 - Clocks run low and the voltage-frequency curve is used near its efficient
-  point. The phone runs mostly on a few CPU cores, a few hundred BriansArch
-  groups for the display, and the AGI die when the assistant is working.
+  point. The phone runs mostly on a few CPU cores, one BWGFGPU
+  (package 2) for the display, and the AGI die when the assistant is working.
 - Links drop to L1 when idle and come back in microseconds.
 
 What limits the phone, in order:
@@ -73,11 +80,10 @@ What limits the phone, in order:
    getting uncomfortable to hold. Four dies at full speed are hundreds of watts,
    so a phone gets short bursts on any die and long work on a small part of it.
    The package is built so that this is the normal mode, not a fault.
-2. **Memory packages.** 16 GB per channel of LPDDR5X is a big mobile package
-   today. 64 GB LPDDR5X packages (16 dies stacked) exist, but in data-center
-   SOCAMM2 modules. The phone package uses 4 × 16 GB per die, so 16 LPDDR5X
-   packages for 256 GB, in a package-on-package or side-by-side layout that a
-   tablet board fits easily and a phone board only with a very large package.
+2. **Memory packages.** 8 GB LPDDR5X packages are common in phones, but there
+   are four per die: 16 for this package's 128 GB and 16 more for the second
+   package, in a package-on-package or side-by-side layout that a tablet board
+   fits easily and a phone board only with a very large package.
 3. **Storage.** M.2 2230 drives reach 2 TB commonly and 4 TB rarely, and the
    phone needs four 4 TB drives. The phone version uses BGA NVMe (the drive's
    controller and NAND in one soldered package) per die instead of M.2 cards,
@@ -97,7 +103,7 @@ the first targets; the phone is the stretch target.
 - Full Linux user space everywhere. On phones, tablets and robots the shell is
   an Android-style touch interface running on X11 or Wayland (the same idea as
   Linux phone shells such as Phosh or Plasma Mobile, with an Android look),
-  drawn by the BriansArch die. Android apps can run in a container such as
+  drawn by the BWGFGPU dies in package 2. Android apps can run in a container such as
   Waydroid. A plain command line is always available, as on any supercomputer
   node.
 - On the mini-ITX tier the same image runs as a workstation or a headless
@@ -108,7 +114,8 @@ the first targets; the phone is the stretch target.
 - This specification.
 - The **package** itself: `rtl/pkg/bonercores_pkg.sv`, four dies and the six
   links between them, simulated together with software running on the CPU die
-  and firmware on the AGI die (`docs/LINKS.md`, `make pkg-test`).
+  and firmware on the AGI die (`docs/LINKS.md`, `make pkg-test`), and its
+  gateway to package 2. bcroner/BriansChip's `make pkg8` runs all eight dies.
 - The **BriansAGIOptimizer die**: RTL for its CPU cluster, L3, RZN engine and
   graph engine (`docs/AGI_DIE.md`).
 - The **BriansRISCV-256 CPU die**: RTL for 256 RV64GC cores, the crossbar, store
@@ -118,7 +125,7 @@ the first targets; the phone is the stretch target.
 
 | Die | In this package's RTL | The full die |
 |---|---|---|
-| Supercompute | one BonerCore cluster with its CDCL engine, no memory of its own | bcroner/BriansSupercompute: 65,536 workers, 64 GB |
+| Supercompute | one BonerCore cluster with its CDCL engine, no memory of its own | bcroner/BriansSupercompute: 65,536 workers, with memory of its own |
 | BriansArch | one 16 × 16 NAND compute tile, no memory of its own | bcroner/BriansArch: groups of 65,536 NAND gates |
 
 What is not in RTL: the PCIe controllers and PHYs, the NVMe ports, the memory

@@ -126,7 +126,8 @@ $(B)/riscv-tests/src/.ok:
 	# the vm environment's FP probe: emit fssr as a word so a no-F toolchain assembles it
 	sed -i.bak 's/jal %0, 1f; fssr x0; 1:/jal %0, 1f; .word 0x00301073; 1:/' $(@D)/env/v/vm.c
 	touch $@
-$(B)/riscv-tests/%/.ok: $(B)/riscv-tests/src/.ok
+# rebuilt when this file changes: the programs depend on the options below
+$(B)/riscv-tests/%/.ok: $(B)/riscv-tests/src/.ok Makefile
 	rm -rf $(@D) && mkdir -p $(@D) && cp -R $(B)/riscv-tests/src/env $(B)/riscv-tests/src/isa $(@D)/
 	$(MAKE) -C $(@D)/isa -k -j $(J) XLEN=64 RISCV_PREFIX=$(RV_PREFIX) \
 	    RISCV_GCC_OPTS="$(RVT_OPTS) -march=$(if $(filter noa,$*),rv64imfdc,rv64imafdc)_zicsr_zifencei" \
@@ -185,11 +186,11 @@ cpu-isa: $(CPU_SIM) $(B)/riscv-tests/a/.ok
 cpu-test: cpu-lint cpu-sw cpu-isa
 
 # ------------------------------------------------ the package: four dies, six links
-PKG_RTL   := rtl/arch/lint.vlt rtl/pkg/die_link_pkg.sv rtl/arch/brians_arch_pkg.sv $(RV_CORE) \
+PKG_RTL   := rtl/arch/lint.vlt rtl/pkg/die_link_pkg.sv rtl/pkg/pkg_link_pkg.sv rtl/arch/brians_arch_pkg.sv $(RV_CORE) \
              rtl/agi/agi_ctrl.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_die.sv \
              rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv \
              $(filter-out %/brians_arch_pkg.sv,$(wildcard rtl/arch/*.sv)) $(BON_MMIO) \
-             $(filter-out %/die_link_pkg.sv,$(wildcard rtl/pkg/*.sv))
+             $(filter-out %_link_pkg.sv,$(wildcard rtl/pkg/*.sv))
 PKG_SMALL := -GCPU_CORES=2 -GCPU_NCH=4 -GCPU_SETS=16 -GCPU_WAYS=16 -GCPU_SNOOP=2 \
              -GAGI_CORES=2 -GAGI_NCH=4 -GAGI_SETS=256 -GAGI_WAYS=4 -GRZN_MAXN=256 -GG_VCAP=1024 \
              -GARCH_ROWS=2 -GARCH_COLS=2
