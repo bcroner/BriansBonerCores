@@ -1,4 +1,4 @@
-# `BriansChip` / `BriansOmnibus` SoC Integration Guide (`v1.9.0`)
+# `BriansChip` / `BriansOmnibus` SoC Integration Guide
 
 This guide specifies how to integrate **`BriansBonerCores`** (`boner_omnibus_mmio` for single-cluster AXI4-Lite control and `boner_soc_256` for 256-core `chops = 8` multi-cluster scaling) into `BriansChip` and `BriansOmnibus`.
 
@@ -68,6 +68,14 @@ boner_soc_256 #(.NUM_CLUSTERS(64)) u_bbc_256 (
 | `0x58` | `DMA_CTRL` | WO | `[0]` `dma_start` strobe |
 | `0x5C` | `DMA_STATUS` | R/W1C | `[0]` `dma_busy`, `[1]` `dma_done_sticky` (W1C), `[15:11]` `last_vreg`, `[31:16]` `edges_streamed` |
 | `0x60..0x64` | `DMA_SRAM_PORT` | WO | `0x60` word index `[7:0]`, `0x64` auto-incrementing 32-bit edge write |
+| `0x70..0x74` | `LAST_VREG_W0..1` | RO | Low 64 bits of the last vector register the DMA wrote |
+| `0x80` | `CDCL_CFG` | R/W | `[11:0]` `num_vars` (up to 4,096), `[27:16]` clause beats (512-bit lines, 16 edges each) |
+| `0x84` | `CDCL_BASE_ADDR` | R/W | `[27:0]` line address of the first clause beat |
+| `0x88` | `CDCL_CTRL` | R/W | `[0]` 1 starts the CDCL solve, 0 stops it |
+| `0x8C` | `CDCL_STATUS` | RO | `[0]` busy, `[1]` SAT found, `[2]` UNSAT proven, `[31:16]` conflicts (low 16 bits) |
+| `0x90` | `CDCL_DECISIONS` | RO | decisions made |
+| `0x94` | `CDCL_CONFLICTS` | RO | conflicts (each one a hardware backjump) |
+| `0x98..0x9C` | `CDCL_CLAUSE_PORT` | WO | `0x98` word index `[11:0]` into the 64-line clause RAM, `0x9C` auto-incrementing 32-bit edge write |
 
 ## 3. Bare-Metal `BriansChip` Firmware Example (`include/BriansBonerMMIO.hpp`)
 

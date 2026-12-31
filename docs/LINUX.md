@@ -1,7 +1,7 @@
 # Linux on the BriansRISCV-256 CPU die
 
 Linux 6.6 boots on the CPU die's RTL in Verilator, from reset to a user-space
-program and back to power-off, in **41.5 million cycles**: about five
+program and back to power-off, in **41.6 million cycles**: about five
 minutes of simulation on one host core. The full console output is in
 [`linux/boot.log`](../linux/boot.log).
 
@@ -34,7 +34,7 @@ mmu		: sv39
 
 /init: powering off
 [    2.404465] reboot: Power down
-fw_payload.elf               PASS  41489736 cycles
+fw_payload.elf               PASS  41554117 cycles
 ```
 
 ## The configuration

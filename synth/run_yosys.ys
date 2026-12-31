@@ -2,6 +2,9 @@
 read_verilog -sv rtl/boner_core.sv
 read_verilog -sv rtl/boner_dma_2sat.sv
 read_verilog -sv rtl/boner_cluster.sv
+read_verilog -sv rtl/boner_hbm_streamer_4k.sv
+read_verilog -sv rtl/boner_cdcl_dispatcher.sv
+read_verilog -sv rtl/boner_cdcl_hbm_top.sv
 read_verilog -sv rtl/boner_omnibus_mmio.sv
 
 hierarchy -check -top boner_omnibus_mmio

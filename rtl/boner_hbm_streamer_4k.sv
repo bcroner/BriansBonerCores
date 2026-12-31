@@ -1,3 +1,5 @@
+`timescale 1ns / 1ps
+
 // BriansBonerCores v2.0.0: 512-Bit SIMD 4,096-Variable getfactors HBM3 Clause Streamer
 // Evaluates 16 packed 12-bit-variable 2SAT implication edges per 512-bit HBM3 beat
 module boner_hbm_streamer_4k #(

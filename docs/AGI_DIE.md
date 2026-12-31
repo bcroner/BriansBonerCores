@@ -115,20 +115,21 @@ half full (the CPU then runs that search in software).
 
 ## Verification
 
-`make test` runs:
+`make agi-test` runs (and `make test` runs it with everything else):
 
-- **lint** of the whole die with every Verilator warning on (small
-  configuration) and **lint-full** at full size: 128 channels, 2.5 GiB of L3,
-  1,024-neuron layers, 65,536-entry graph map.
-- **build**: a simulator with 4 full cores, 4 HBM channels, 256 KiB of L3, and
+- **agi-lint** of the whole die with every Verilator warning on, in the small
+  configuration. `make agi-lint-full` does the same at full size: 128
+  channels, 2.5 GiB of L3, 1,024-neuron layers, 65,536-entry graph map.
+- **agi-sim**: a simulator with 4 full cores, 4 HBM channels, 256 KiB of L3, and
   an HBM timing model per channel.
-- **sw**: `hello` and `smp_demo` on 4 harts; `rzn_test`, which builds the same
+- **agi-sw**: `hello` and `smp_demo` on 4 harts; `rzn_test`, which builds the same
   network twice, runs it through 3 + 16 rounds (reward, disincentive, then
   decays that reseed weights) in C and on the engine, and checks every firing
   bit, weight and target; `kb_test`, which builds a 1,200-entry Knowledge Bank
   over 400 states (negative states, shared buckets, dead ends) and checks 40
   searches against a C port of `executeBFS`, including overflow.
-- **isa**: the official riscv-tests (rv64ui, rv64um, rv64mi) through the L1s,
-  L3 and HBM model.
+- **agi-isa**: the official riscv-tests (rv64ui, rv64um, rv64mi, rv64si; -p and,
+  for ui and um, -v under virtual memory) through the L1s, L3 and HBM model:
+  149 of 149 pass.
 
 Results are in the README.

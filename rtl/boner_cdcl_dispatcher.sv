@@ -53,6 +53,13 @@ module boner_cdcl_dispatcher #(
     logic        stack_flipped[0:MAX_DEPTH-1];
     logic [$clog2(MAX_DEPTH):0] sp;
 
+    // Backjump helpers: the top decision level, its variable, its flipped
+    // phase and the variable's bit within its 256-bit bank.
+    wire [$clog2(MAX_DEPTH)-1:0] top      = sp[$clog2(MAX_DEPTH)-1:0] - 1'b1;
+    wire [11:0]                  v        = stack_var[top];
+    wire                         next_p   = ~stack_phase[top];
+    wire [255:0]                 bit_mask = 256'd1 << v[7:0];
+
     logic [3:0]  bank_idx;
     logic [11:0] cur_var;
 
@@ -190,12 +197,8 @@ module boner_cdcl_dispatcher #(
                         unsat_proven <= 1'b1;
                         state        <= ST_DONE;
                     end else begin
-                        automatic logic [$clog2(MAX_DEPTH)-1:0] top = sp[$clog2(MAX_DEPTH)-1:0] - 1;
-                        automatic logic [11:0] v = stack_var[top];
                         if (!stack_flipped[top]) begin
                             // Flip branch phase at current decision level
-                            automatic logic next_p = ~stack_phase[top];
-                            automatic logic [255:0] bit_mask = (256'd1 << v[7:0]);
                             trues_mem[v[11:8]]  <= next_p ? (trues_mem[v[11:8]] | bit_mask)  : (trues_mem[v[11:8]] & ~bit_mask);
                             falses_mem[v[11:8]] <= next_p ? (falses_mem[v[11:8]] & ~bit_mask) : (falses_mem[v[11:8]] | bit_mask);
                             stack_phase[top]            <= next_p;
@@ -205,9 +208,8 @@ module boner_cdcl_dispatcher #(
                             state                       <= ST_SEED_LOAD;
                         end else begin
                             // Both phases exhausted at this level: unassign and pop stack
-                            automatic logic [255:0] clr_mask = ~(256'd1 << v[7:0]);
-                            trues_mem[v[11:8]]  <= trues_mem[v[11:8]] & clr_mask;
-                            falses_mem[v[11:8]] <= falses_mem[v[11:8]] & clr_mask;
+                            trues_mem[v[11:8]]  <= trues_mem[v[11:8]] & ~bit_mask;
+                            falses_mem[v[11:8]] <= falses_mem[v[11:8]] & ~bit_mask;
                             sp                          <= sp - 1;
                         end
                     end

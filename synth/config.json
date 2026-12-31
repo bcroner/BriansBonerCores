@@ -4,6 +4,9 @@
     "dir::../rtl/boner_core.sv",
     "dir::../rtl/boner_dma_2sat.sv",
     "dir::../rtl/boner_cluster.sv",
+    "dir::../rtl/boner_hbm_streamer_4k.sv",
+    "dir::../rtl/boner_cdcl_dispatcher.sv",
+    "dir::../rtl/boner_cdcl_hbm_top.sv",
     "dir::../rtl/boner_omnibus_mmio.sv"
   ],
   "CLOCK_PORT": "aclk",

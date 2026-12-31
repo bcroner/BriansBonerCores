@@ -86,7 +86,7 @@ Parameters: `NUM_CORES` (power of 2, at most 256), `NCH`, `L3_SETS`,
 | `coh_test`, memory latency 1, 20, 100, 400 cycles | 8 harts, 2 lanes | 0 errors |
 | `coh_test`, one store lane | 8 harts, 1 lane | 0 errors |
 | `coh_test` with the snoop disconnected | mutation check | hangs and fails, as it should |
-| riscv-tests rv64ui/um/ua/mi/si, and rv64ui/um/ua under virtual memory | 8 harts | 194 / 194 |
+| riscv-tests rv64ui/um/ua/mi/si, and rv64ui/um/ua under virtual memory | 8 harts | 187 / 187 (`make cpu-isa`) |
 | `amo_test` | 8 harts | AMOADD, LR/SC lock, AMOSWAP lock, .W on both words, AMOOR/MAX/MINU: all exact |
 | `priv_test` | hart 0 | PLIC M and S contexts, delegation, Sv39, Svade faults (see `docs/CORE.md`) |
 
