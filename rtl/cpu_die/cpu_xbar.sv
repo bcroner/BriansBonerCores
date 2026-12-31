@@ -28,6 +28,16 @@
 //     cycle die-wide), which performs it on the line and answers with the old
 //     value; in the cycle it is accepted, its line is invalidated in every
 //     tile (the AMO lane).
+// Split line reads (m_split, from the tiles' L2s and the link port): m_acc when a
+// slice queue takes the request, the line later on m_rsp_* with its id. A
+// master may have many in flight, to any slices, and gets one answer per
+// cycle; a slice holds an answer that has to wait. The rule that keeps the
+// caches coherent is unchanged: a read sees exactly the stores accepted before
+// it, and whoever waits for it watches the snoop lanes meanwhile.
+//
+// Whole-line writes (the link port's DMA) use the AMO lane: at most one AMO or
+// line write is accepted per cycle die-wide, and every tile drops the line.
+//
 //   * an accepted store or AMO to a reserved line clears the reservation; any
 //     SC clears its own master's.
 module cpu_xbar #(
@@ -38,7 +48,9 @@ module cpu_xbar #(
     parameter int unsigned CAW       = 28,         // slice line-address width
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,
+    parameter int unsigned IDB       = 6,          // id of a split read
     localparam int unsigned TW       = (M > 1) ? $clog2(M) : 1,
+    localparam int unsigned STW      = TW + 1 + IDB,   // slice tag: {split, id, master}
     localparam int unsigned CB       = (NS > 1) ? $clog2(NS) : 1,
     localparam int unsigned KB       = $clog2(K + 1),
     localparam int unsigned LB       = (K > 1) ? $clog2(K) : 1
@@ -57,6 +69,16 @@ module cpu_xbar #(
     output logic [M-1:0]          m_gnt,
     output logic [M-1:0][63:0]    m_rdata,
     output logic [M-1:0][511:0]   m_rline,
+    // split line reads
+    input  logic [M-1:0]          m_split,
+    input  logic [M-1:0][IDB-1:0] m_id,
+    output logic [M-1:0]          m_acc,
+    output logic [M-1:0]          m_rsp_valid,
+    output logic [M-1:0][IDB-1:0] m_rsp_id,
+    output logic [M-1:0][511:0]   m_rsp_line,
+    // whole-line writes, from the last master only (m_we and m_line)
+    input  logic [511:0]          x_wline,
+    input  logic [63:0]           x_lmask,
     // store snoop lanes, to every tile
     output logic [K-1:0]          snp_valid,
     output logic [K-1:0][63:0]    snp_addr,
@@ -72,10 +94,11 @@ module cpu_xbar #(
     output logic [NS-1:0][CAW-1:0] s_addr,
     output logic [NS-1:0][511:0]  s_wdata,
     output logic [NS-1:0][63:0]   s_wmask,
-    output logic [NS-1:0][TW-1:0] s_tag,
+    output logic [NS-1:0][STW-1:0] s_tag,
     output logic [NS-1:0][5:0]    s_amo,         // {atomic, funct5}
     input  logic [NS-1:0]         s_rsp_valid,
-    input  logic [NS-1:0][TW-1:0] s_rsp_tag,
+    output logic [NS-1:0]         s_rsp_ready,
+    input  logic [NS-1:0][STW-1:0] s_rsp_tag,
     input  logic [NS-1:0][511:0]  s_rsp_rdata,
     // devices (chip_periph)
     output logic                  io_req,
@@ -104,6 +127,7 @@ module cpu_xbar #(
     logic [NS-1:0]        q_full;
     logic                 io_req_r;
     logic [M-1:0]         elig_h, elig_io;
+    logic [M-1:0]         is_wide, on_inv;       // whole-line write; uses the AMO lane
     logic [M-1:0]         is_lr, is_sc, is_amo, sc_ok, sc_fail, st;
     logic [M-1:0]         res_v;                 // reservations
     logic [M-1:0][57:0]   res_line;
@@ -118,6 +142,8 @@ module cpu_xbar #(
             is_lr[m]   = m_atom[m] && m_amo[m] == 5'b00010;
             is_sc[m]   = m_atom[m] && m_amo[m] == 5'b00011;
             is_amo[m]  = m_atom[m] && !is_lr[m] && !is_sc[m];
+            is_wide[m] = m == int'(M) - 1 && m_we[m] && m_line[m];
+            on_inv[m]  = is_amo[m] || is_wide[m];
             sc_ok[m]   = res_v[m] && res_line[m] == m_addr[m][63:6];
             sc_fail[m] = m_req[m] && !inflight[m] && is_sc[m] && !sc_ok[m];
             st[m]      = m_we[m] || is_sc[m];            // posted store (SC: when it holds)
@@ -160,7 +186,7 @@ module cpu_xbar #(
             logic [CB-1:0] s;
             s = CB'(32'(wrr) + 32'(j));
             if (win_any[s]) begin
-                if (is_amo[win[s]]) begin
+                if (on_inv[win[s]]) begin
                     if (!amo_any) begin
                         acc[s]  = 1'b1;
                         amo_any = 1'b1;
@@ -195,13 +221,13 @@ module cpu_xbar #(
             /* verilator lint_off UNUSEDSIGNAL */
             wire [63:0] caddr = off >> (6 + CB);
             /* verilator lint_on UNUSEDSIGNAL */
-            hbm_queue #(.QD(QD), .CAW(CAW), .TW(TW), .XW(6)) u_q (
+            hbm_queue #(.QD(QD), .CAW(CAW), .TW(STW), .XW(6)) u_q (
                 .clk(clk), .rst_n(rst_n),
                 .push(acc[gs]), .full(q_full[gs]),
                 .in_we(st[win[gs]] || is_amo[win[gs]]), .in_addr(caddr[CAW-1:0]),
-                .in_data({8{m_wdata[win[gs]]}}),
-                .in_mask(64'(m_wmask[win[gs]]) << (8 * 32'(m_addr[win[gs]][5:3]))),
-                .in_tag(win[gs]), .in_x({is_amo[win[gs]], m_amo[win[gs]]}), .out_x(s_amo[gs]),
+                .in_data(is_wide[win[gs]] ? x_wline : {8{m_wdata[win[gs]]}}),
+                .in_mask(is_wide[win[gs]] ? x_lmask : 64'(m_wmask[win[gs]]) << (8 * 32'(m_addr[win[gs]][5:3]))),
+                .in_tag({m_split[win[gs]], m_id[win[gs]], win[gs]}), .in_x({is_amo[win[gs]], m_amo[win[gs]]}), .out_x(s_amo[gs]),
                 .valid(s_valid[gs]), .ready(s_ready[gs]), .out_we(s_we[gs]), .out_addr(s_addr[gs]),
                 .out_data(s_wdata[gs]), .out_mask(s_wmask[gs]), .out_tag(s_tag[gs])
             );
@@ -260,7 +286,7 @@ module cpu_xbar #(
                 end
             wrr <= wrr + 1'b1;
             for (int s = 0; s < int'(NS); s++)
-                if (s_rsp_valid[s]) inflight[s_rsp_tag[s]] <= 1'b0;
+                if (s_rsp_valid[s] && !s_rsp_tag[s][STW-1]) inflight[s_rsp_tag[s][TW-1:0]] <= 1'b0;
             if (io_ack) begin
                 inflight[io_tag] <= 1'b0;
                 io_req_r         <= 1'b0;
@@ -268,7 +294,7 @@ module cpu_xbar #(
             for (int s = 0; s < int'(NS); s++)
                 if (acc[s]) begin
                     rr[s] <= addm(win[s], 1);
-                    if (!st[win[s]]) begin       // reads, LR, AMOs wait for the slice
+                    if (!st[win[s]] && !m_split[win[s]]) begin       // reads, LR, AMOs wait for the slice
                         inflight[win[s]] <= 1'b1;
                         wsel[win[s]]     <= m_addr[win[s]][5:3];
                     end
@@ -286,6 +312,9 @@ module cpu_xbar #(
             end
         end
     end
+
+    logic [NS-1:0][TW-1:0] s_mst;                    // the master an answer is for
+    always_comb for (int s = 0; s < int'(NS); s++) s_mst[s] = s_rsp_tag[s][TW-1:0];
 
     // ---------------- grants and read data ----------------
     always_comb begin
@@ -306,10 +335,30 @@ module cpu_xbar #(
             end
         if (io_ack) m_gnt[io_tag] = 1'b1;
         for (int s = 0; s < int'(NS); s++)
-            if (s_rsp_valid[s]) begin
-                m_gnt[s_rsp_tag[s]]   = 1'b1;
-                m_rline[s_rsp_tag[s]] = s_rsp_rdata[s];
-                m_rdata[s_rsp_tag[s]] = s_rsp_rdata[s][64 * 32'(wsel[s_rsp_tag[s]]) +: 64];
+            if (s_rsp_valid[s] && !s_rsp_tag[s][STW-1]) begin
+                m_gnt[s_mst[s]]   = 1'b1;
+                m_rline[s_mst[s]] = s_rsp_rdata[s];
+                m_rdata[s_mst[s]] = s_rsp_rdata[s][64 * 32'(wsel[s_mst[s]]) +: 64];
             end
+    end
+
+    // ---------------- split reads ----------------
+    always_comb begin
+        m_acc       = '0;
+        m_rsp_valid = '0;
+        m_rsp_id    = '0;
+        for (int m = 0; m < int'(M); m++) m_rsp_line[m] = s_rsp_rdata[0];
+        for (int s = 0; s < int'(NS); s++) begin
+            if (acc[s] && m_split[win[s]]) m_acc[win[s]] = 1'b1;
+            s_rsp_ready[s] = 1'b1;
+            if (s_rsp_valid[s] && s_rsp_tag[s][STW-1]) begin
+                if (m_rsp_valid[s_mst[s]]) s_rsp_ready[s] = 1'b0;      // one answer per master and cycle
+                else begin
+                    m_rsp_valid[s_mst[s]] = 1'b1;
+                    m_rsp_id[s_mst[s]]    = s_rsp_tag[s][TW +: IDB];
+                    m_rsp_line[s_mst[s]]  = s_rsp_rdata[s];
+                end
+            end
+        end
     end
 endmodule : cpu_xbar

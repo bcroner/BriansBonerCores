@@ -51,6 +51,11 @@ module cpu_cluster
     logic [NUM_CORES-1:0] t_atom;            // always 0: EXT_A = 0
     logic [4:0]           t_amo   [NUM_CORES];
 
+    /* verilator lint_off UNUSEDSIGNAL */    // no split reads: these tiles have no L2
+    logic [NUM_CORES-1:0] t_split;
+    logic [BUS_IDB-1:0]   t_id    [NUM_CORES];
+    /* verilator lint_on UNUSEDSIGNAL */
+
     genvar c;
     generate
         for (c = 0; c < NUM_CORES; c++) begin : gen_tile
@@ -73,6 +78,12 @@ module cpu_cluster
                 .bus_gnt_i     (t_gnt[c]),
                 .bus_rdata_i   (rdata_i),
                 .bus_rline_i   (rline_i),
+                .bus_split_o   (t_split[c]),
+                .bus_id_o      (t_id[c]),
+                .bus_acc_i     (1'b0),
+                .rsp_valid_i   (1'b0),
+                .rsp_id_i      ('0),
+                .rsp_line_i    ('0),
                 .snoop_valid_i (snoop_valid),
                 .snoop_addr_i  (addr_o),
                 .snoop_wdata_i (wdata_o),

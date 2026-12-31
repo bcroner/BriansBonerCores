@@ -8,7 +8,8 @@ module riscv_mclass_top
 #(
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h0080_0000,
-    parameter bit          EXT_A     = 1'b1
+    parameter bit          EXT_A     = 1'b1,
+    parameter bit          TOUCH     = 1'b0       // send early load addresses out as prefetch hints
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -38,6 +39,9 @@ module riscv_mclass_top
     output logic [4:0]              damo_f5_o,
     input  logic                    dready_i,
     input  logic [XLEN-1:0]         drdata_i,
+    // a line the core will probably load soon (physical, in RAM, permitted)
+    output logic                    pf_valid_o,
+    output logic [63:0]             pf_addr_o,
 
     input  logic                    irq_msip_i,
     input  logic                    irq_mtip_i,
@@ -63,7 +67,7 @@ module riscv_mclass_top
     logic [1:0]  priv, mpp;
     logic        sfence, mprv, sum, mxr;
     logic [63:0] satp;
-    wire unused_xlat = &{1'b0, mpp, sfence, mprv, satp, first_is32};
+    wire unused_xlat = &{1'b0, sfence, first_is32, satp[59:0]};
 
     // Sv39 TLB: port a translates fetch, port b the ROB head
     logic [XLEN-1:0] fetch_va, fetch_pa, fetch_va2, fetch_pa2;
@@ -73,6 +77,11 @@ module riscv_mclass_top
     logic [63:0]     ib_va, t_fill_va;
     logic [1:0]      t_fill_lvl;
     logic            fb_iwalk;
+
+    logic            touch_v, id_hit;
+    logic [XLEN-1:0] touch_va;
+    logic [43:0]     id_ppn;
+    logic [7:0]      id_perm;
 
     tlb_sv39 u_tlb (
         .clk        (clk),
@@ -90,6 +99,10 @@ module riscv_mclass_top
         .b_hit_o    (ib_hit),
         .b_ppn_o    (ib_ppn),
         .b_perm_o   (ib_perm),
+        .d_va_i     (touch_va),
+        .d_hit_o    (id_hit),
+        .d_ppn_o    (id_ppn),
+        .d_perm_o   (id_perm),
         .fill_i     (t_fill),
         .fill_va_i  (t_fill_va),
         .fill_lvl_i (t_fill_lvl),
@@ -157,6 +170,33 @@ module riscv_mclass_top
         .acc_i (ACC_FETCH),
         .ok_o  (pmp_all_ok)
     );
+
+    // ---------------- early load addresses -> prefetch hints ----------------
+    logic [63:0] touch_pa;
+    logic [1:0]  touch_ep;
+    logic        touch_xl, touch_ok, touch_pmp;
+    assign touch_ep = (mprv && priv == 2'd3) ? mpp : priv;
+    assign touch_xl = (satp[63:60] == 4'd8) && (touch_ep != 2'd3);
+    assign touch_pa = touch_xl ? {8'd0, id_ppn, touch_va[11:0]} : touch_va;
+    always_comb begin
+        touch_ok = touch_v && touch_pmp && touch_pa >= RAM_BASE && touch_pa < RAM_BASE + RAM_BYTES &&
+                   (!touch_xl || (touch_va[63:39] == {25{touch_va[38]}} && id_hit &&
+                                  pte_allows(id_perm, ACC_LOAD, touch_ep, sum, mxr)));
+    end
+    pmp_check u_pmp_touch (
+        .cfg_i (pmp_cfg),
+        .addr_i(pmp_addr),
+        .pa_i  (touch_pa),
+        .len_i (13'd64),
+        .priv_i(touch_ep),
+        .acc_i (ACC_LOAD),
+        .ok_o  (touch_pmp)
+    );
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) pf_valid_o <= 1'b0;
+        else        pf_valid_o <= touch_ok;
+    always_ff @(posedge clk)
+        if (touch_ok) pf_addr_o <= {touch_pa[63:6], 6'd0};
 
     logic imem2_need;
     assign imem_en_o   = fetch_ok;
@@ -398,6 +438,30 @@ module riscv_mclass_top
         .mdu_wb_rob_o  (mdu_wb_rob),
         .mdu_wb_data_o (mdu_wb_data)
     );
+
+    generate
+        if (TOUCH) begin : gen_touch
+            logic [NUM_ALU-1:0] ld_v;
+            logic [XLEN-1:0]    ld_va [NUM_ALU];
+            always_comb
+                for (int p = 0; p < int'(NUM_ALU); p++) begin
+                    ld_v[p]  = alu_wb[p].valid && alu_wb[p].is_load;
+                    ld_va[p] = alu_wb[p].result;
+                end
+            load_touch u_touch (
+                .clk       (clk),
+                .rst_n     (rst_n),
+                .flush_i   (flush),
+                .ld_valid_i(ld_v),
+                .ld_va_i   (ld_va),
+                .valid_o   (touch_v),
+                .va_o      (touch_va)
+            );
+        end else begin : gen_no_touch
+            assign touch_v  = 1'b0;
+            assign touch_va = '0;
+        end
+    endgenerate
 
     rob_640 #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A)) u_rob (
         .clk           (clk),

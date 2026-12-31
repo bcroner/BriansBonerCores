@@ -32,8 +32,9 @@ other three (6 links per package). With the drive's x4 that is
   link, about 121 GB/s after FLIT overhead. A die reaches the other three at
   roughly 360 GB/s each way in all.
 - Inside one package the links are short traces on the substrate, so the PHYs
-  can run in a short-reach, low-power mode. The PHYs and controllers are
-  vendor IP; the RTL here is everything above them (`docs/LINKS.md`).
+  can run in a short-reach, low-power mode. The PHYs are vendor IP; the
+  controllers and everything above them are RTL here (`docs/CONTROLLERS.md`,
+  `docs/LINKS.md`).
 - Memory is not shared. Each die runs out of its own 32 GB, and dies exchange
   work and data over the links as PCIe peers (doorbells plus DMA), which is
   how the OS sees them too (below).
@@ -119,13 +120,17 @@ the first targets; the phone is the stretch target.
 - The **BriansRISCV-256 CPU die**: RTL for 256 RV64GC cores, the crossbar, store
   broadcast coherence and 2 GiB of L3 (`docs/CPU_DIE.md`). SMP Linux boots on
   it to a shell (`docs/LINUX.md`).
-- The **Supercompute** and **BriansArch** dies as working stand-ins:
+- The **memory controllers** of all four dies, the **link controllers**, and the
+  CPU die's **NVMe port** (`docs/CONTROLLERS.md`).
+- The **Supercompute** and **BriansArch** dies, each with its own 32 GB behind its
+  own L3 and controllers, computing with units from their repositories. They
+  are smaller than the full designs:
 
 | Die | In this package's RTL | The full die |
 |---|---|---|
-| Supercompute | one BonerCore cluster with its CDCL engine, no memory of its own | bcroner/BriansSupercompute: 65,536 workers, 32 GB |
-| BriansArch | one 16 × 16 NAND compute tile, no memory of its own | bcroner/BriansArch: groups of 65,536 NAND gates |
+| Supercompute | 16 lanes of 16 workers (256), one BonerCore cluster with its CDCL engine; run by the CPU die | bcroner/BriansSupercompute: 65,536 workers in a mesh of units, with controllers that run their own Linux |
+| BriansArch | one 16 × 16 NAND compute tile and one group of 256 units (65,536 gates), with loaders that run programs from memory | bcroner/BriansArch: many groups, joined by the hierarchical network |
 
-What is not in RTL: the PCIe controllers and PHYs, the NVMe ports, the memory
-controllers and PHYs, the power domains, and everything about the low-power
-tier except that it is the same logic.
+What is not in RTL: the PHYs, NVMe ports on the other three dies, an LPDDR5X
+variant of the memory controller, the power domains, and everything else about
+the low-power tier except that it is the same logic.

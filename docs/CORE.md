@@ -59,6 +59,39 @@ length. A 32-bit instruction may run into the next cache line or page: the L1I
 has a second port for its upper half, and both halves are translated and
 checked on their own.
 
+## The private L2 (`l2_cache.sv`, `load_touch.sv`; CPU die)
+
+Each core has its own 1 MiB, 8-way L2 for instructions and data, with 8 misses
+in flight at once. Lookups go on while misses are out, answers come back in
+any order, and a hit takes 2 cycles in the L2.
+
+The core still performs its loads in program order at the head of the ROB, so
+a load on its own could only ever cause one miss. What fills the 8 slots is
+that addresses are known long before: when a load's address is computed, out of
+order, up to 640 instructions ahead, `load_touch.sv` sends it to the L2 as a
+hint. The line is on its way, or there, when the load gets its turn. Hints
+are translated and checked like loads but never fault, and give way to real
+misses. An instruction miss also asks for the next line.
+
+Prefetched data must not make loads look reordered to another core. A line that
+anybody writes while its read is in flight is not kept, and a load that comes
+later asks again.
+
+`make cpu-bench`, one core, 16 memory channels with 100 cycles of latency,
+cycles per access:
+
+| | from memory, no L2 | from memory, with L2 | second pass, no L2 (from the L3) | second pass, with L2 |
+|---|---|---|---|---|
+| 64-bit words in sequence | 16.1 | 3.3 | 3.5 | 3.3 |
+| one word per line | 108 | 44 | 7.0 | 5.0 |
+| read, add, write back | 18.1 | 5.3 | 5.5 | 5.3 |
+| random, address computed | 71 | 29 | 6.8 | 5.0 |
+| pointer chase (starts in the L3) | 10.0 | 12.0 | 10.0 | 8.0 |
+
+The pointer chase shows the price: a load that has to go to the L3 pays for the
+L2 lookup, 2 cycles here. With one core the L3 is close and idle; the L2's
+second job, keeping 256 cores off the crossbar, does not show in this test.
+
 ## Floating point (`fpu.sv`)
 
 Single and double precision with fused multiply-add, all five rounding modes,
@@ -109,6 +142,9 @@ from it.
 
 ## Not yet
 
+- Loads that execute out of order: they are issued early to the L2 but wait for the
+  ROB head for their data, one at a time through the L1D, which has one miss
+  in flight.
 - Vectors (V), and out-of-order floating point: FP instructions wait for the
   ROB head, so FP code runs at one operation per cycle at best.
 - ASIDs, and hardware A/D updates.

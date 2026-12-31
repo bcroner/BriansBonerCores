@@ -40,6 +40,7 @@ package riscv_mclass_pkg;
 
     localparam int unsigned PHYS_REG_BITS = $clog2(PHYS_INT_REGS);
     localparam int unsigned ROB_IDX_BITS  = $clog2(ROB_ENTRIES);
+    localparam int unsigned BUS_IDB = 7;    // id of a split read on a tile's bus
     localparam int unsigned GHIST_LEN     = 160;  // global branch history (TAGE)
 `ifdef BRV_RESET_PC
     localparam logic [XLEN-1:0] RESET_PC  = `BRV_RESET_PC;   // e.g. a boot ROM (BriansChip)
@@ -120,6 +121,7 @@ package riscv_mclass_pkg;
         logic                     valid;
         logic [ROB_IDX_BITS-1:0]  rob_idx;
         logic                     wr_reg;     // write prd in the register file
+        logic                     is_load;    // result is a load's address
         logic [PHYS_REG_BITS-1:0] prd;
         logic [XLEN-1:0]          result;     // rd value, or address for loads/stores
         logic [XLEN-1:0]          data;       // store data / CSR source operand

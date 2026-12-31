@@ -111,6 +111,9 @@ module agi_die
     assign m_wline[0] = '0;
     assign m_lmask[0] = '0;
 
+    logic         p_acc, p_rsp_valid;             // the link port's split reads
+    logic [5:0]   p_id, p_rsp_id;
+    logic [511:0] p_rsp_line;
     logic        p_treq, p_twe;                  // a peer's access to the engines' registers
     logic [63:0] p_toff, p_twdata;
     logic [7:0]  p_twmask;
@@ -133,7 +136,9 @@ module agi_die
     logic [NCH-1:0][CAW-1:0] f_addr;
     logic [NCH-1:0][511:0]   f_wdata, f_rsp_rdata;
     logic [NCH-1:0][63:0]    f_wmask;
-    logic [NCH-1:0][TW-1:0]  f_tag, f_rsp_tag;
+    localparam int unsigned STW = TW + 1 + 6;
+    logic [NCH-1:0]          f_rsp_ready;
+    logic [NCH-1:0][STW-1:0] f_tag, f_rsp_tag, f_htag;
     logic        io_req, io_we, io_line, io_busy, io_ack;
     logic [63:0] io_addr, io_wdata, io_rdata;
     logic [7:0]  io_wmask;
@@ -142,7 +147,9 @@ module agi_die
         .clk(clk), .rst_n(rst_sync_n),
         .m_req(m_req), .m_we(m_we), .m_line(m_line), .m_addr(m_addr), .m_wdata(m_wdata), .m_wmask(m_wmask),
         .m_wline(m_wline), .m_lmask(m_lmask), .m_gnt(m_gnt), .m_rdata(m_rdata), .m_rline(m_rline),
-        .inval_valid(inval_valid), .inval_addr(inval_addr),
+        .inval_valid(inval_valid), .inval_addr(inval_addr), .hbm_rsp_ready(f_rsp_ready),
+        .x_split(!m_we[M-1]), .x_id(p_id), .x_acc(p_acc), .x_rsp_valid(p_rsp_valid), .x_rsp_id(p_rsp_id),
+        .x_rsp_line(p_rsp_line),
         .hbm_req_valid(f_valid), .hbm_req_ready(f_ready), .hbm_req_we(f_we), .hbm_req_addr(f_addr),
         .hbm_req_wdata(f_wdata), .hbm_req_wmask(f_wmask), .hbm_req_tag(f_tag),
         .hbm_rsp_valid(f_rsp_valid), .hbm_rsp_tag(f_rsp_tag), .hbm_rsp_rdata(f_rsp_rdata),
@@ -154,16 +161,17 @@ module agi_die
     genvar c;
     generate
         for (c = 0; c < NCH; c++) begin : gen_l3
-            l3_slice #(.SETS(L3_SETS), .WAYS(L3_WAYS), .CAW(CAW), .TW(TW)) u_l3 (
+            l3_slice #(.SETS(L3_SETS), .WAYS(L3_WAYS), .CAW(CAW), .TW(STW)) u_l3 (
                 .clk(clk), .rst_n(rst_sync_n),
                 .in_valid(f_valid[c]), .in_ready(f_ready[c]), .in_we(f_we[c]), .in_addr(f_addr[c]),
                 .in_wdata(f_wdata[c]), .in_wmask(f_wmask[c]), .in_tag(f_tag[c]), .in_amo(6'd0),
-                .out_rsp_valid(f_rsp_valid[c]), .out_rsp_tag(f_rsp_tag[c]), .out_rsp_rdata(f_rsp_rdata[c]),
+                .out_rsp_valid(f_rsp_valid[c]), .out_rsp_ready(f_rsp_ready[c]), .out_rsp_tag(f_rsp_tag[c]), .out_rsp_rdata(f_rsp_rdata[c]),
                 .hbm_valid(hbm_req_valid[c]), .hbm_ready(hbm_req_ready[c]), .hbm_we(hbm_req_we[c]),
                 .hbm_addr(hbm_req_addr[c]), .hbm_wdata(hbm_req_wdata[c]), .hbm_wmask(hbm_req_wmask[c]),
-                .hbm_tag(hbm_req_tag[c]), .hbm_rsp_valid(hbm_rsp_valid[c]), .hbm_rsp_tag(hbm_rsp_tag[c]),
+                .hbm_tag(f_htag[c]), .hbm_rsp_valid(hbm_rsp_valid[c]), .hbm_rsp_tag(STW'(hbm_rsp_tag[c])),
                 .hbm_rsp_rdata(hbm_rsp_rdata[c])
             );
+            assign hbm_req_tag[c] = f_htag[c][TW-1:0];      // a slice has one request in flight
             assign mon_wr[c]    = f_valid[c] && f_ready[c] && f_we[c];
             assign mon_addr[c]  = f_addr[c];
             assign mon_wdata[c] = f_wdata[c];
@@ -201,7 +209,8 @@ module agi_die
         .s_req(lk_req), .s_we(io_we), .s_addr(io_addr), .s_wdata(io_wdata), .s_wmask(io_wmask),
         .s_ack(lk_ack), .s_rdata(lk_rdata),
         .m_req(m_req[M-1]), .m_we(m_we[M-1]), .m_addr(m_addr[M-1]), .m_wline(m_wline[M-1]), .m_lmask(m_lmask[M-1]),
-        .m_gnt(m_gnt[M-1]), .m_rline(m_rline[M-1]),
+        .m_id(p_id), .m_acc(p_acc || m_gnt[M-1]), .m_rsp_valid(p_rsp_valid), .m_rsp_id(p_rsp_id),
+        .m_rsp_line(p_rsp_line),
         .t_req(p_treq), .t_we(p_twe), .t_off(p_toff), .t_wdata(p_twdata), .t_wmask(p_twmask),
         .t_ack(p_treq && !gm_req && gm_ack), .t_rdata(gm_rdata),
         .hdb_valid(1'b0), .hdb_ready(p_hrdy), .hdb_data(64'd0), .irq(link_irq)
@@ -210,5 +219,5 @@ module agi_die
     assign m_wdata[M-1] = '0;
     assign m_wmask[M-1] = '0;
 
-    wire unused_ok = &{1'b0, commit_valid[0], p_hrdy, m_rdata[M-1]};
+    wire unused_ok = &{1'b0, commit_valid[0], p_hrdy, m_rdata[M-1], m_rline[M-1], f_htag};
 endmodule : agi_die

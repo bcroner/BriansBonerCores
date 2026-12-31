@@ -4,6 +4,7 @@ dir /proc 755 0 0
 dir /sys 755 0 0
 dir /tmp 1777 0 0
 dir /bin 755 0 0
+dir /mnt 755 0 0
 file /bin/busybox @W@/busybox/busybox 755 0 0
 slink /bin/sh busybox 777 0 0
 file /init @HERE@/init 755 0 0

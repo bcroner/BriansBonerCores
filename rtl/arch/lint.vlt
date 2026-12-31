@@ -1,3 +1,5 @@
 `verilator_config
 // The tile's index widths fit its full 16 x 16 size; smaller builds truncate them.
 lint_off -rule WIDTHTRUNC -file "*rtl/arch/*"
+// a parameter of the hierarchical units, which are not copied
+lint_off -rule UNUSEDPARAM -file "*rtl/arch/nand_group.sv"
