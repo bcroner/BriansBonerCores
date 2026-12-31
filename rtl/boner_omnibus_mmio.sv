@@ -20,7 +20,11 @@ module boner_omnibus_mmio (
     output logic [31:0] s_axi_rdata,
     output logic [1:0]  s_axi_rresp,
     output logic        s_axi_rvalid,
-    input  logic        s_axi_rready
+    input  logic        s_axi_rready,
+    // status levels, for an interrupt or doorbell (edges are events)
+    output logic        ev_dma_done,
+    output logic        ev_sat,
+    output logic        ev_unsat
 );
     wire _unused_wstrb = &{1'b0, s_axi_wstrb};
 
@@ -138,6 +142,10 @@ module boner_omnibus_mmio (
         .hbm_rsp_valid    (cdcl_hbm_rsp_valid),
         .hbm_rsp_rdata    (cdcl_hbm_rsp_rdata)
     );
+
+    assign ev_dma_done = dma_done_sticky;
+    assign ev_sat      = cdcl_sat_found;
+    assign ev_unsat    = cdcl_unsat_proven;
 
     wire aw_fire = s_axi_awvalid && s_axi_wvalid && !s_axi_bvalid;
     assign s_axi_awready = aw_fire; assign s_axi_wready = aw_fire; assign s_axi_bresp = 2'b00;

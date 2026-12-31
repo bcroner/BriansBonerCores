@@ -1,18 +1,17 @@
-// One CPU tile: a BriansRISCV M-Class core, its Sv39 MMU (ITLB, DTLB and a
-// page-table walker), its L1 instruction cache and its L1 data cache, sharing
+// One CPU tile: a BriansRISCV M-Class core (with its Sv39 TLB, page-table
+// walker and PMP), its L1 instruction cache and its L1 data cache, sharing
 // one bus port.
 //
 // Bus protocol (tile -> cluster or crossbar): a requester holds bus_req_o and
 // its fields steady until bus_gnt_i; read data (bus_rdata_i for a word,
 // bus_rline_i for a 64-byte line) is valid in the bus_gnt_i cycle. Memory may
 // take any number of cycles. bus_atom_o marks an atomic (bus_amo_o: its
-// funct5; the answer is the old value or the SC result). The walker, the data
-// cache and the instruction cache take turns; the one granted the bus keeps
+// funct5; the answer is the old value or the SC result). The data cache (which
+// also serves the page-table walker) and the instruction cache take turns; the one granted the bus keeps
 // it until its transaction completes.
 module riscv_soc_tile
     import riscv_mclass_pkg::*;
 #(
-    parameter logic [7:0]  CORE_HART_ID = 8'd0,
     parameter logic [63:0] RAM_BASE     = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES    = 64'h0080_0000,
     parameter int unsigned ILINES       = 512,
@@ -22,6 +21,7 @@ module riscv_soc_tile
 )(
     input  logic                    clk,
     input  logic                    rst_n,
+    input  logic [7:0]              hart_id_i,     // an input, so that all tiles are one module
     // Bus port
     output logic                    bus_req_o,
     output logic                    bus_we_o,
@@ -52,45 +52,40 @@ module riscv_soc_tile
     output logic [DECODE_WIDTH-1:0] commit_valid_o,
     output logic [63:0]             minstret_o
 );
-    logic [XLEN-1:0] imem_addr;
-    logic [31:0]     imem_rdata [DECODE_WIDTH];
-    logic            imem_ready, imem_fault, l1i_ready;
-    logic [$clog2(DECODE_WIDTH+1)-1:0] imem_count;
-    logic            dreq, dwe, damo, dready, dfault;
+    logic [XLEN-1:0] imem_addr, imem2_addr;
+    logic [31:0]     imem_rdata [DECODE_WIDTH+1];
+    logic [31:0]     imem2_rdata;
+    logic            imem_ready, imem_en, imem2_req, imem2_ready;
+    logic [$clog2(DECODE_WIDTH+2)-1:0] imem_words;
+    logic            dreq, dwe, damo, dready;
     logic [4:0]      damo_op;
     logic [XLEN-1:0] daddr, dwdata, drdata;
     logic [1:0]      dsize;
-    logic            branch_flush, flush, sfence, sum, mxr;
-    logic [1:0]      priv, dpriv;
-    logic [63:0]     satp;
+    logic            branch_flush;
     logic [XLEN-1:0] recover_pc;
 
-    riscv_mclass_top #(.EXT_A(EXT_A)) u_core (
+    riscv_mclass_top #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A)) u_core (
         .clk           (clk),
         .rst_n         (rst_n),
-        .hart_id_i     (64'(CORE_HART_ID)),
+        .hart_id_i     (64'(hart_id_i)),
         .imem_addr_o   (imem_addr),
+        .imem_en_o     (imem_en),
         .imem_rdata_i  (imem_rdata),
         .imem_ready_i  (imem_ready),
-        .imem_count_i  (imem_count),
-        .imem_fault_i  (imem_fault),
+        .imem_words_i  (imem_words),
+        .imem2_addr_o  (imem2_addr),
+        .imem2_rdata_i (imem2_rdata),
+        .imem2_req_o   (imem2_req),
+        .imem2_ready_i (imem2_ready),
         .dreq_o        (dreq),
         .dwe_o         (dwe),
-        .damo_o        (damo),
-        .damo_op_o     (damo_op),
         .daddr_o       (daddr),
         .dsize_o       (dsize),
         .dwdata_o      (dwdata),
+        .damo_o        (damo),
+        .damo_f5_o     (damo_op),
         .dready_i      (dready),
         .drdata_i      (drdata),
-        .dfault_i      (dfault),
-        .priv_o        (priv),
-        .dpriv_o       (dpriv),
-        .satp_o        (satp),
-        .sum_o         (sum),
-        .mxr_o         (mxr),
-        .sfence_o      (sfence),
-        .flush_o       (flush),
         .irq_msip_i    (irq_msip_i),
         .irq_mtip_i    (irq_mtip_i),
         .irq_meip_i    (irq_meip_i),
@@ -103,46 +98,20 @@ module riscv_soc_tile
         .minstret_o    (minstret_o)
     );
 
-    // ---------------- MMU ----------------
-    logic [63:0] i_pa, d_pa, w_addr;
-    logic        i_ok, d_ok, w_req, w_gnt;
-    mmu u_mmu (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .priv_i    (priv),
-        .dpriv_i   (dpriv),
-        .satp_i    (satp),
-        .sum_i     (sum),
-        .mxr_i     (mxr),
-        .sfence_i  (sfence),
-        .flush_i   (flush),
-        .i_va_i    (imem_addr),
-        .i_pa_o    (i_pa),
-        .i_ok_o    (i_ok),
-        .i_fault_o (imem_fault),
-        .d_req_i   (dreq),
-        .d_write_i (dwe || (damo && damo_op != 5'b00010)),
-        .d_va_i    (daddr),
-        .d_pa_o    (d_pa),
-        .d_ok_o    (d_ok),
-        .d_fault_o (dfault),
-        .w_req_o   (w_req),
-        .w_addr_o  (w_addr),
-        .w_gnt_i   (w_gnt),
-        .w_rdata_i (bus_rdata_i)
-    );
-    assign imem_ready = imem_fault || (i_ok && l1i_ready);
-
     logic        i_req, i_gnt;
     logic [63:0] i_addr;
     l1i_cache #(.LINES(ILINES), .SNOOP_K(SNOOP_K)) u_l1i (
         .clk          (clk),
         .rst_n        (rst_n),
-        .fetch_addr_i (i_pa),
-        .fetch_en_i   (i_ok),
+        .fetch_addr_i (imem_addr),
+        .fetch_en_i   (imem_en),
         .rdata_o      (imem_rdata),
-        .ready_o      (l1i_ready),
-        .count_o      (imem_count),
+        .ready_o      (imem_ready),
+        .count_o      (imem_words),
+        .fetch2_addr_i(imem2_addr),
+        .fetch2_en_i  (imem2_req),
+        .rdata2_o     (imem2_rdata),
+        .ready2_o     (imem2_ready),
         .bus_req_o    (i_req),
         .bus_addr_o   (i_addr),
         .bus_gnt_i    (i_gnt),
@@ -153,21 +122,21 @@ module riscv_soc_tile
         .inval_addr_i (inval_addr_i)
     );
 
-    logic        d_req, d_we, d_line, d_gnt, d_atom, l1d_ready;
+    logic        d_req, d_we, d_line, d_gnt, d_atom;
     logic [4:0]  d_amo;
     logic [63:0] d_addr, d_wdata;
     logic [7:0]  d_wmask;
     l1d_cache #(.LINES(DLINES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .SNOOP_K(SNOOP_K)) u_l1d (
         .clk          (clk),
         .rst_n        (rst_n),
-        .req_i        (dreq && d_ok && !dfault),
+        .req_i        (dreq),
         .we_i         (dwe),
-        .addr_i       (d_pa),
+        .addr_i       (daddr),
         .size_i       (dsize),
         .wdata_i      (dwdata),
         .atom_i       (damo),
         .amo_i        (damo_op),
-        .ready_o      (l1d_ready),
+        .ready_o      (dready),
         .rdata_o      (drdata),
         .bus_req_o    (d_req),
         .bus_we_o     (d_we),
@@ -187,62 +156,35 @@ module riscv_soc_tile
         .inval_valid_i(inval_valid_i),
         .inval_addr_i (inval_addr_i)
     );
-    assign dready = d_ok && !dfault && l1d_ready;
 
     // ---------------- bus arbiter ----------------
-    // The owner keeps the bus until its grant. A free bus goes to the walker
-    // first, then the data cache unless the instruction cache was refused
-    // last time.
-    typedef enum logic [1:0] { O_I, O_D, O_W } own_e;
-    logic busy, last_i;
-    own_e own, pick;
+    // The owner keeps the bus until its grant. A free bus goes to the data
+    // cache unless the instruction cache was refused last time.
+    logic busy, last_i, own_i, pick_i;
     always_comb begin
-        if (busy)            pick = own;
-        else if (w_req)      pick = O_W;
-        else if (i_req && (!d_req || !last_i)) pick = O_I;
-        else                 pick = O_D;
+        pick_i      = busy ? own_i : (i_req && (!d_req || !last_i));
+        bus_req_o   = pick_i ? i_req  : d_req;
+        bus_we_o    = !pick_i && d_we;
+        bus_line_o  = pick_i || d_line;
+        bus_addr_o  = pick_i ? i_addr : d_addr;
         bus_wdata_o = d_wdata;
-        bus_atom_o  = 1'b0;
+        bus_wmask_o = pick_i ? 8'h00  : d_wmask;
+        bus_atom_o  = !pick_i && d_atom;
         bus_amo_o   = d_amo;
-        case (pick)
-            O_I: begin
-                bus_req_o   = i_req;
-                bus_we_o    = 1'b0;
-                bus_line_o  = 1'b1;
-                bus_addr_o  = i_addr;
-                bus_wmask_o = 8'h00;
-            end
-            O_W: begin
-                bus_req_o   = w_req;
-                bus_we_o    = 1'b0;
-                bus_line_o  = 1'b0;
-                bus_addr_o  = w_addr;
-                bus_wmask_o = 8'h00;
-            end
-            default: begin
-                bus_req_o   = d_req;
-                bus_we_o    = d_we;
-                bus_line_o  = d_line;
-                bus_addr_o  = d_addr;
-                bus_wmask_o = d_wmask;
-                bus_atom_o  = d_atom;
-            end
-        endcase
     end
-    assign i_gnt = pick == O_I && bus_gnt_i;
-    assign d_gnt = pick == O_D && bus_gnt_i;
-    assign w_gnt = pick == O_W && bus_gnt_i;
+    assign i_gnt = pick_i && bus_gnt_i;
+    assign d_gnt = !pick_i && bus_gnt_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             busy   <= 1'b0;
-            own    <= O_D;
+            own_i  <= 1'b0;
             last_i <= 1'b0;
         end else if (bus_req_o && bus_gnt_i) begin
             busy   <= 1'b0;
-            if (pick != O_W) last_i <= pick == O_I;
+            last_i <= pick_i;
         end else if (bus_req_o) begin
-            busy <= 1'b1;
-            own  <= pick;
+            busy  <= 1'b1;
+            own_i <= pick_i;
         end
     end
 

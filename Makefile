@@ -7,13 +7,13 @@
 #   boner-test       BonerCore cluster, MMIO, DMA, CDCL, 4K streamer, 256-core SoC
 #   agi-test         BriansAGIOptimizer die: lint, programs, riscv-tests
 #   cpu-test         BriansRISCV-256 CPU die: lint, programs, riscv-tests
-#   package-test     the die-to-die links, and all four dies working together
-#   linux-boot       OpenSBI + Linux 6.6 on the CPU die's RTL (see docs/LINUX.md)
+#   pkg-test         the package: four dies and their links, end to end
+#   linux-boot       OpenSBI + SMP Linux 6.6 + BusyBox on the CPU die's RTL (docs/LINUX.md)
 #   synth            Yosys gate count of boner_omnibus_mmio
 #
 # Tools: cmake, g++ (C++20), Verilator 5, riscv64-unknown-elf-gcc and picolibc
 # (for the bare-metal programs and riscv-tests); riscv64-linux-gnu-gcc, dtc,
-# flex, bison, bc (for the Linux image); yosys (for synth).
+# flex, bison, bc, python3 (for the Linux image); yosys (for synth).
 
 SHELL     := /bin/bash
 J         ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
@@ -23,17 +23,17 @@ B         := build
 
 .PHONY: all test test-all clean sim \
         boner-test cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256 \
+        link pkg-lint pkg-lint-full pkg-sim pkg-sw pkg-test \
         agi-lint agi-lint-full agi-sim agi-sw agi-isa agi-test \
-        cpu-lint cpu-lint-full cpu-sim cpu-sw cpu-isa cpu-test \
-        link package-lint package-sim package-sw package-test \
+        cpu-lint cpu-lint-full cpu-lint-flat cpu-sim cpu-sw cpu-isa cpu-test \
         riscv-tests linux-image linux-sim linux-boot synth
 
 all: test
 
-test: sim boner-test agi-test cpu-test package-test
+test: sim boner-test agi-test cpu-test pkg-test
 	@echo "== make test: all passed"
 
-test-all: test agi-lint-full cpu-lint-full linux-boot
+test-all: test agi-lint-full cpu-lint-full pkg-lint-full linux-boot
 	@echo "== make test-all: all passed"
 
 clean:
@@ -92,9 +92,10 @@ synth:
 
 # ------------------------------------------------------- BriansRISCV sources
 RV_CORE := rtl/cpu/riscv_mclass_pkg.sv $(filter-out rtl/cpu/riscv_mclass_pkg.sv,$(wildcard rtl/cpu/*.sv)) \
-           $(wildcard rtl/common/*.sv) rtl/agi/l3_slice.sv rtl/link/die_port.sv
-AGI_RTL := $(RV_CORE) rtl/agi/agi_ctrl.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_die.sv
-CPU_RTL := $(RV_CORE) rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv
+           $(wildcard rtl/common/*.sv) rtl/agi/l3_slice.sv
+LINK_RTL := rtl/pkg/die_port.sv rtl/pkg/line_to_words.sv
+AGI_RTL := rtl/pkg/die_link_pkg.sv $(RV_CORE) $(firstword $(LINK_RTL)) rtl/agi/agi_ctrl.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_die.sv
+CPU_RTL := rtl/pkg/die_link_pkg.sv $(RV_CORE) $(LINK_RTL) rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv
 VSIM     = $(VERILATOR) -Wall -Wno-fatal --cc --exe --build -j $(J) -O3 --x-assign fast --x-initial fast
 
 # Bare-metal programs. The AGI die has no atomics (EXT_A = 0).
@@ -104,19 +105,21 @@ AGI_PROGS := hello smp_demo rzn_test kb_test
 CPU_PROGS := hello smp_demo coh_test amo_test priv_test
 $(B)/sw/agi/%.elf: sw/%.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
 	@mkdir -p $(@D)
-	$(RV_PREFIX)gcc -march=rv64im_zicsr_zifencei -DNUM_HARTS=4 $(RV_CFLAGS) sw/crt0.S $< -o $@
+	$(RV_PREFIX)gcc -march=rv64imc_zicsr_zifencei -DNUM_HARTS=4 $(RV_CFLAGS) sw/crt0.S $< -o $@
 $(B)/sw/cpu/%.elf: sw/%.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
 	@mkdir -p $(@D)
-	$(RV_PREFIX)gcc -march=rv64ima_zicsr_zifencei -DNUM_HARTS=$(CPU_SIM_CORES) $(RV_CFLAGS) sw/crt0.S $< -o $@
+	$(RV_PREFIX)gcc -march=rv64imac_zicsr_zifencei -DNUM_HARTS=$(CPU_SIM_CORES) $(RV_CFLAGS) sw/crt0.S $< -o $@
 
 # riscv-tests, pinned, built twice: with A for the CPU die, without for the AGI die.
 # Not run (features the core leaves out on purpose, docs/CORE.md):
 #   rv64mi-p-breakpoint  (no debug trigger module)
-#   rv64mi-p-pmpaddr     (no PMP)
 #   rv64ui-*-ma_data     (misaligned accesses trap; they are not done in hardware)
 RVT_REPO   := https://github.com/riscv-software-src/riscv-tests.git
 RVT_COMMIT := 7cd98fb4c6c96ef2b9c98f232a3538d444eb089e
-RVT_SKIP   := breakpoint|pmpaddr|ma_data
+# the extensions are part of the build folder's name, so that a folder left from a
+# core without them is not taken for this one's
+RVT_FP     := fdc
+RVT_SKIP   := breakpoint|ma_data
 RVT_INC    := $(firstword $(wildcard /usr/lib/picolibc/riscv64-unknown-elf/include /usr/riscv64-unknown-elf/include))
 RVT_OPTS    = -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -mabi=lp64 $(if $(RVT_INC),-isystem $(RVT_INC))
 
@@ -129,10 +132,10 @@ $(B)/riscv-tests/src/.ok:
 $(B)/riscv-tests/%/.ok: $(B)/riscv-tests/src/.ok
 	rm -rf $(@D) && mkdir -p $(@D) && cp -R $(B)/riscv-tests/src/env $(B)/riscv-tests/src/isa $(@D)/
 	$(MAKE) -C $(@D)/isa -k -j $(J) XLEN=64 RISCV_PREFIX=$(RV_PREFIX) \
-	    RISCV_GCC_OPTS="$(RVT_OPTS) -march=$(if $(filter noa,$*),rv64im,rv64ima)_zicsr_zifencei" \
-	    rv64ui rv64um rv64mi rv64si $(if $(filter noa,$*),,rv64ua) > $(@D)/build.log 2>&1 || true
+	    RISCV_GCC_OPTS="$(RVT_OPTS) -march=$(if $(filter noa-%,$*),rv64im$(RVT_FP),rv64ima$(RVT_FP))_zicsr_zifencei" \
+	    rv64ui rv64um rv64uf rv64ud rv64uc rv64mi rv64si $(if $(filter noa-%,$*),,rv64ua) > $(@D)/build.log 2>&1 || true
 	touch $@
-riscv-tests: $(B)/riscv-tests/a/.ok $(B)/riscv-tests/noa/.ok
+riscv-tests: $(B)/riscv-tests/a-$(RVT_FP)/.ok $(B)/riscv-tests/noa-$(RVT_FP)/.ok
 rvt_list = $(shell ls $(B)/riscv-tests/$(1)/isa 2>/dev/null | grep -E '^rv64($(2))-[pv]-[a-z_0-9]+$$' | grep -v -E '$(RVT_SKIP)')
 
 # ------------------------------------------------ BriansAGIOptimizer die
@@ -149,74 +152,93 @@ $(AGI_SIM): $(AGI_RTL) tb/tb_agi.cpp
 agi-sim: $(AGI_SIM)
 agi-sw: $(AGI_SIM) $(AGI_PROGS:%=$(B)/sw/agi/%.elf)
 	$(AGI_SIM) $(AGI_PROGS:%=+elf=$(B)/sw/agi/%.elf) +maxcycles=50000000
-agi-isa: $(AGI_SIM) $(B)/riscv-tests/noa/.ok
-	$(AGI_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/noa/isa/,$(call rvt_list,noa,ui|um|mi|si))
+agi-isa: $(AGI_SIM) $(B)/riscv-tests/noa-$(RVT_FP)/.ok
+	$(AGI_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/noa-$(RVT_FP)/isa/,$(call rvt_list,noa-$(RVT_FP),ui|um|uf|ud|uc|mi|si))
 agi-test: agi-lint agi-sw agi-isa
 
 # ------------------------------------------------ BriansRISCV-256 CPU die
-# TB_TW below is clog2(cores + 1): the package links have a crossbar port too
 CPU_SIM_CORES := 8
 CPU_SMALL := -GNUM_CORES=$(CPU_SIM_CORES) -GNCH=4 -GL3_SETS=16 -GL3_WAYS=16 -GSNOOP_K=2
 CPU_SIM   := obj_cpu/Vcpu_die
 
 cpu-lint:
 	$(VERILATOR) --lint-only -Wall --top-module cpu_die $(CPU_SMALL) $(CPU_RTL)
-cpu-lint-full:
-	$(VERILATOR) --lint-only -Wall --top-module cpu_die $(CPU_RTL)
+# 256 tiles flattened need about 20 GB. They are one module, whose body cpu-lint
+# checks, so the full-size die is checked around an empty tile made from its
+# real port list. cpu-lint-flat checks CORES whole tiles (64: 6 GB, 2 min).
+TILE_SHELL := $(B)/lint/riscv_soc_tile.sv
+$(TILE_SHELL): rtl/cpu/riscv_soc_tile.sv
+	@mkdir -p $(@D)
+	{ echo '/* verilator lint_off UNUSED */ /* verilator lint_off UNDRIVEN */'; \
+	  sed -n '1,/^);/p' $<; echo 'endmodule : riscv_soc_tile'; } > $@
+cpu-lint-full: $(TILE_SHELL)
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDPARAM --top-module cpu_die \
+	    $(patsubst rtl/cpu/riscv_soc_tile.sv,$(TILE_SHELL),$(CPU_RTL))
+CORES ?= 64
+cpu-lint-flat:
+	$(VERILATOR) --lint-only -Wall --top-module cpu_die -GNUM_CORES=$(CORES) $(CPU_RTL)
 $(CPU_SIM): $(CPU_RTL) tb/tb_cpu.cpp
 	$(VSIM) --top-module cpu_die $(CPU_SMALL) -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(CPU_SIM_CORES) -DTB_TW=4" \
 	    --Mdir obj_cpu -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp
 cpu-sim: $(CPU_SIM)
 cpu-sw: $(CPU_SIM) $(CPU_PROGS:%=$(B)/sw/cpu/%.elf)
 	$(CPU_SIM) $(CPU_PROGS:%=+elf=$(B)/sw/cpu/%.elf) +maxcycles=50000000
-cpu-isa: $(CPU_SIM) $(B)/riscv-tests/a/.ok
-	$(CPU_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/a/isa/,$(call rvt_list,a,ui|um|ua|mi|si))
+cpu-isa: $(CPU_SIM) $(B)/riscv-tests/a-$(RVT_FP)/.ok
+	$(CPU_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/a-$(RVT_FP)/isa/,$(call rvt_list,a-$(RVT_FP),ui|um|ua|uf|ud|uc|mi|si))
 cpu-test: cpu-lint cpu-sw cpu-isa
 
-# ------------------------------------------------ the package: four dies and six links
-LINK_RTL  := rtl/link/die_link_dir.sv rtl/link/die_link.sv
-PKG_RTL   := $(CPU_RTL) $(filter-out $(RV_CORE),$(AGI_RTL)) $(LINK_RTL) rtl/link/die_stub.sv rtl/package/boner_package.sv
-PKG_CORES := 2
-PKG_SMALL := -GCPU_CORES=$(PKG_CORES) -GNCH=4 -GCPU_L3_SETS=16 -GCPU_L3_WAYS=16 -GSNOOP_K=2 \
-             -GAGI_L3_SETS=256 -GAGI_L3_WAYS=4 -GRZN_MAXN=256 -GG_VCAP=1024
-PKG_SIM   := obj_pkg/Vboner_package
-LINK_CFGS := 16-8-8 64-1-1 8-20-4
+# ------------------------------------------------ the package: four dies, six links
+PKG_RTL   := rtl/arch/lint.vlt rtl/pkg/die_link_pkg.sv rtl/arch/brians_arch_pkg.sv $(RV_CORE) \
+             rtl/agi/agi_ctrl.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_die.sv \
+             rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv \
+             $(filter-out %/brians_arch_pkg.sv,$(wildcard rtl/arch/*.sv)) $(BON_MMIO) \
+             $(filter-out %/die_link_pkg.sv,$(wildcard rtl/pkg/*.sv))
+PKG_SMALL := -GCPU_CORES=2 -GCPU_NCH=4 -GCPU_SETS=16 -GCPU_WAYS=16 -GCPU_SNOOP=2 \
+             -GAGI_CORES=2 -GAGI_NCH=4 -GAGI_SETS=256 -GAGI_WAYS=4 -GRZN_MAXN=256 -GG_VCAP=1024 \
+             -GARCH_ROWS=2 -GARCH_COLS=2
+PKG_V     := --timescale 1ns/1ps
+PKG_SIM   := obj_pkg/Vbonercores_pkg
 
+pkg-lint:
+	$(VERILATOR) --lint-only -Wall $(PKG_V) --top-module bonercores_pkg $(PKG_SMALL) $(PKG_RTL)
+pkg-lint-full: $(TILE_SHELL)
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDPARAM $(PKG_V) --top-module bonercores_pkg \
+	    $(patsubst rtl/cpu/riscv_soc_tile.sv,$(TILE_SHELL),$(PKG_RTL))
+$(PKG_SIM): $(PKG_RTL) tb/tb_pkg.cpp
+	$(VSIM) $(PKG_V) --top-module bonercores_pkg $(PKG_SMALL) -CFLAGS "-O2 -std=c++20" \
+	    --Mdir obj_pkg -o Vbonercores_pkg $(PKG_RTL) tb/tb_pkg.cpp
+pkg-sim: $(PKG_SIM)
+$(B)/sw/pkg/%.elf: sw/%.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
+	@mkdir -p $(@D)
+	$(RV_PREFIX)gcc -march=rv64imc_zicsr_zifencei -DNUM_HARTS=2 $(RV_CFLAGS) sw/crt0.S $< -o $@
+pkg-sw: $(PKG_SIM) $(B)/sw/pkg/pkg_test.elf $(B)/sw/pkg/pkg_agi.elf
+	$(PKG_SIM) +cpu=$(B)/sw/pkg/pkg_test.elf +agi=$(B)/sw/pkg/pkg_agi.elf
+# two die ports and a link under random traffic, at three link latencies
 link:
-	set -e; for c in $(LINK_CFGS); do IFS=- read w l n <<< $$c; \
-	  $(VERILATOR) -Wall --cc --exe --build -j $(J) -O3 -CFLAGS "-O2 -std=c++20" --top-module link_pair \
-	    -GWIDTH=$$w -GLAT=$$l -GCREDITS=$$n --Mdir obj_link_$$c -o Vlink_pair \
-	    $(LINK_RTL) rtl/link/die_port.sv tb/link_pair.sv tests/tb_link.cpp > /dev/null; \
-	  ./obj_link_$$c/Vlink_pair +name=$$c; done
-package-lint:
-	$(VERILATOR) --lint-only -Wall --top-module boner_package $(PKG_SMALL) $(PKG_RTL)
-$(PKG_SIM): $(PKG_RTL) tb/tb_package.cpp
-	$(VSIM) --top-module boner_package $(PKG_SMALL) -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CTW=2 -DTB_ATW=3" \
-	    --Mdir obj_pkg -o Vboner_package $(PKG_RTL) tb/tb_package.cpp
-package-sim: $(PKG_SIM)
-$(B)/sw/pkg/pkg_cpu.elf: sw/pkg_cpu.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
-	@mkdir -p $(@D)
-	$(RV_PREFIX)gcc -march=rv64ima_zicsr_zifencei -DNUM_HARTS=$(PKG_CORES) $(RV_CFLAGS) sw/crt0.S $< -o $@
-$(B)/sw/pkg/pkg_agi.elf: sw/pkg_agi.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
-	@mkdir -p $(@D)
-	$(RV_PREFIX)gcc -march=rv64im_zicsr_zifencei -DNUM_HARTS=4 $(RV_CFLAGS) sw/crt0.S $< -o $@
-package-sw: $(PKG_SIM) $(B)/sw/pkg/pkg_cpu.elf $(B)/sw/pkg/pkg_agi.elf
-	$(PKG_SIM) +cpu=$(B)/sw/pkg/pkg_cpu.elf +agi=$(B)/sw/pkg/pkg_agi.elf
-	$(PKG_SIM) +cpu=$(B)/sw/pkg/pkg_cpu.elf +agi=$(B)/sw/pkg/pkg_agi.elf +hbmlat=7
-package-test: link package-lint package-sw
+	set -e; for lat in 1 8 30; do \
+	  $(VERILATOR) -Wall --cc --exe --build -j $(J) -O3 -CFLAGS "-O2 -std=c++20" --top-module link_pair -GLAT=$$lat \
+	    --Mdir obj_link_$$lat -o Vlink_pair rtl/pkg/die_link_pkg.sv rtl/pkg/link_pipe.sv rtl/pkg/die_link.sv \
+	    rtl/pkg/die_port.sv tb/link_pair.sv tests/tb_link.cpp > /dev/null; \
+	  ./obj_link_$$lat/Vlink_pair +name=lat$$lat; done
+pkg-test: link pkg-lint pkg-sw
 
 # ------------------------------------------------ Linux on the CPU die
+# harts: 1, 2 or 4
+LINUX_CORES := 2
+LINUX_TW    := $(if $(filter 4,$(LINUX_CORES)),3,$(if $(filter 2,$(LINUX_CORES)),2,1))
 LINUX_SIM := obj_linux/Vcpu_die
 LINUX_ELF := $(B)/linux/fw_payload.elf
 
 linux-image: $(LINUX_ELF)
-$(LINUX_ELF): linux/build.sh linux/init.S linux/initramfs.list linux/kernel.config linux/briansriscv.dts
-	linux/build.sh $(B)/linux
+$(LINUX_ELF): linux/build.sh linux/mkdts.py $(addprefix linux/,init initramfs.list busybox.config kernel.config)
+	linux/build.sh $(B)/linux $(LINUX_CORES)
 $(LINUX_SIM): $(CPU_RTL) tb/tb_cpu.cpp
-	$(VSIM) --top-module cpu_die -GNUM_CORES=1 -GNCH=4 -GL3_SETS=512 -GL3_WAYS=16 -GSNOOP_K=1 \
-	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=1 -DTB_TW=1" \
+	$(VSIM) --top-module cpu_die -GNUM_CORES=$(LINUX_CORES) -GNCH=4 -GL3_SETS=512 -GL3_WAYS=16 -GSNOOP_K=2 \
+	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(LINUX_CORES) -DTB_TW=$(LINUX_TW)" \
 	    --Mdir obj_linux -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp
 linux-sim: $(LINUX_SIM)
 linux-boot: $(LINUX_SIM) $(LINUX_ELF)
-	$(LINUX_SIM) +elf=$(LINUX_ELF) +maxcycles=100000000 +progress=5000000 +verbose | tee $(B)/linux/boot.log
-	@grep -q "Hello from Linux user space" $(B)/linux/boot.log && grep -q "ALL TESTS PASSED" $(B)/linux/boot.log
+	$(LINUX_SIM) +elf=$(LINUX_ELF) +maxcycles=300000000 +progress=5000000 +verbose +type=linux/console.txt | tee $(B)/linux/boot.log
+	@for want in "smp: Brought up 1 node, $(LINUX_CORES) CPUs" "Hello from Linux user space" "pi 3.141592653589793  e 2.718281828459045" \
+	    $(if $(filter 1,$(LINUX_CORES)),,"cpu mask 1: zeta(2) ~ 1.644434191827" "cpu mask 2: zeta(2) ~ 1.644434191827") "ALL TESTS PASSED"; do \
+	    grep -q -F "$$want" $(B)/linux/boot.log || { echo "missing from the boot log: $$want"; exit 1; }; done

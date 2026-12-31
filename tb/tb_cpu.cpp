@@ -2,6 +2,9 @@
 // BriansRISCV-256 CPU die testbench (Verilator), same model as tb_agi.cpp.
 //
 //   Vcpu_die +elf=prog.elf [+elf=...] [+hbmlat=N] [+maxcycles=N] [+verbose] [+progress=N]
+//            [+type=script.txt]
+//   (+type: a console session. Each time the program prints a shell prompt,
+//   "# " at the start of a line, the next line of the file is typed into the UART)
 //   (+progress: every N cycles, print cycles, instructions and speed on stderr)
 //
 // Each ELF runs on a fresh die: the image is placed in the HBM model, reset is
@@ -113,6 +116,7 @@ template <class T> static uint64_t get_field(const T& w, unsigned lo, unsigned n
 struct Result { bool pass = false; uint64_t cycles = 0; std::string why, uart; };
 
 static uint64_t g_progress = 0;
+static std::vector<std::string> g_type;
 
 static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, bool verbose) {
     Result r;
@@ -123,8 +127,11 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
     std::vector<std::deque<Pending>> q(TB_NCH);
     uint64_t cycle = 0, last_progress = 0;
     uint64_t last_minstret = 0;
+    size_t next_line = 0;
+    std::deque<char> typing;
+    std::string tail;                       // the console line being printed
 
-    constexpr unsigned CAW = 36 - 6 - __builtin_ctz(TB_NCH);   // 64 GB of HBM
+    constexpr unsigned CAW = 35 - 6 - __builtin_ctz(TB_NCH);   // 32 GB of HBM
 
     top->rst_n = 0;
     top->clk = 0;
@@ -145,8 +152,11 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
                     for (unsigned k = 0; k < 8; ++k) set_bit(top->hbm_rsp_rdata, unsigned(c) * 512 + 8 * byte + k, (p.data[byte] >> k) & 1);
             }
         }
+        top->uart_rx_valid = !typing.empty();
+        if (!typing.empty()) top->uart_rx_data = uint8_t(typing.front());
         top->clk = 0;
         top->eval();
+        if (!typing.empty() && top->uart_rx_ready) typing.pop_front();
         // requests taken at this edge (valid && ready)
         const uint32_t valid = uint32_t(get_field(top->hbm_req_valid, 0, TB_NCH)) & uint32_t(get_field(top->hbm_req_ready, 0, TB_NCH));
         for (int c = 0; c < TB_NCH; ++c) {
@@ -190,7 +200,12 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
             else top->hbm_req_ready |= (1u << c);
         }
         if (top->uart_tx_valid) {
-            r.uart += char(top->uart_tx_data);
+            const char ch = char(top->uart_tx_data);
+            r.uart += ch;
+            if (ch == '\n' || ch == '\r') tail.clear(); else tail += ch;
+            const bool prompt = tail.size() >= 2 && tail.compare(tail.size() - 2, 2, "# ") == 0 && tail.size() <= 6;
+            if (prompt && typing.empty() && next_line < g_type.size())
+                for (char k : g_type[next_line++] + "\n") typing.push_back(k);
             if (verbose) { std::putchar(char(top->uart_tx_data)); std::fflush(stdout); }
         }
         if (top->exit_valid) {
@@ -227,6 +242,10 @@ int main(int argc, char** argv) {
         else if (a == "+verbose") verbose = true;
         else if (a.rfind("+hbmlat=", 0) == 0) lat = std::stoull(a.substr(8));
         else if (a.rfind("+maxcycles=", 0) == 0) max_cycles = std::stoull(a.substr(11));
+        else if (a.rfind("+type=", 0) == 0) {
+            std::ifstream f(a.substr(6));
+            for (std::string l; std::getline(f, l);) g_type.push_back(l);
+        }
         else if (a.rfind("+progress=", 0) == 0) g_progress = std::stoull(a.substr(10));
     }
     int fails = 0;

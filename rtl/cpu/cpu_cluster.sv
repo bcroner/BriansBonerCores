@@ -13,7 +13,7 @@ module cpu_cluster
 #(
     parameter int unsigned NUM_CORES = 4,
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000
+    parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -55,13 +55,13 @@ module cpu_cluster
     generate
         for (c = 0; c < NUM_CORES; c++) begin : gen_tile
             riscv_soc_tile #(
-                .CORE_HART_ID(8'(c)),
                 .RAM_BASE    (RAM_BASE),
                 .RAM_BYTES   (RAM_BYTES),
                 .EXT_A       (1'b0)
             ) u_tile (
                 .clk           (clk),
                 .rst_n         (rst_n),
+                .hart_id_i      (8'(c)),
                 .bus_req_o     (t_req[c]),
                 .bus_we_o      (t_we[c]),
                 .bus_line_o    (t_line[c]),

@@ -1,7 +1,7 @@
 // BriansRISCV-256 die crossbar: every core's tile port to the L3 slices and
 // the devices.
 //
-// Masters are the tiles (one transaction in flight each, tile bus protocol:
+// Masters are the tiles and the die's link port (one transaction in flight each, tile bus protocol:
 // hold the request until gnt; read data arrives in the gnt cycle). Memory is
 // interleaved by 64-byte line over NS L3 slices (line % NS), each behind a
 // request queue.
@@ -31,13 +31,13 @@
 //   * an accepted store or AMO to a reserved line clears the reservation; any
 //     SC clears its own master's.
 module cpu_xbar #(
-    parameter int unsigned M         = 256,        // masters (any number)
+    parameter int unsigned M         = 256,        // masters
     parameter int unsigned NS        = 128,        // L3 slices (power of 2)
     parameter int unsigned K         = 8,          // store snoop lanes
     parameter int unsigned QD        = 8,          // queue depth per slice
     parameter int unsigned CAW       = 28,         // slice line-address width
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,
+    parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,
     localparam int unsigned TW       = (M > 1) ? $clog2(M) : 1,
     localparam int unsigned CB       = (NS > 1) ? $clog2(NS) : 1,
     localparam int unsigned KB       = $clog2(K + 1),
@@ -89,11 +89,11 @@ module cpu_xbar #(
     input  logic [63:0]           io_rdata,
     input  logic [511:0]          io_rline
 );
-    // round robin over the masters: (a + i) mod M, for a and i below M
-    function automatic logic [TW-1:0] mwrap(input logic [TW-1:0] a, input int unsigned i);
-        logic [31:0] s;
-        s = 32'(a) + i;
-        return TW'((s >= M) ? s - M : s);
+    // (a + b) mod M, for a < M and b <= M: M need not be a power of 2
+    function automatic logic [TW-1:0] addm(input logic [TW-1:0] a, input int b);
+        int t;
+        t = int'(32'(a)) + b;
+        return TW'(t >= int'(M) ? t - int'(M) : t);
     endfunction
 
     // ---------------- targets ----------------
@@ -135,7 +135,7 @@ module cpu_xbar #(
             win[s]     = rr[s];
             for (int i = int'(M) - 1; i >= 0; i--) begin
                 logic [TW-1:0] m;
-                m = mwrap(rr[s], i);
+                m = addm(rr[s], i);
                 if (elig_h[m] && 32'(tgt_ch[m]) == 32'(s)) begin
                     win_any[s] = 1'b1;
                     win[s]     = m;
@@ -216,7 +216,7 @@ module cpu_xbar #(
         io_sel = io_rr;
         for (int i = int'(M) - 1; i >= 0; i--) begin
             logic [TW-1:0] m;
-            m = mwrap(io_rr, i);
+            m = addm(io_rr, i);
             if (elig_io[m]) begin
                 io_any = 1'b1;
                 io_sel = m;
@@ -267,14 +267,14 @@ module cpu_xbar #(
             end
             for (int s = 0; s < int'(NS); s++)
                 if (acc[s]) begin
-                    rr[s] <= mwrap(win[s], 1);
+                    rr[s] <= addm(win[s], 1);
                     if (!st[win[s]]) begin       // reads, LR, AMOs wait for the slice
                         inflight[win[s]] <= 1'b1;
                         wsel[win[s]]     <= m_addr[win[s]][5:3];
                     end
                 end
             if (io_any) begin
-                io_rr            <= mwrap(io_sel, 1);
+                io_rr            <= addm(io_sel, 1);
                 inflight[io_sel] <= 1'b1;
                 io_req_r         <= 1'b1;
                 io_tag           <= io_sel;

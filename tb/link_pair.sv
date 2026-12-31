@@ -1,59 +1,86 @@
-// Two die ports joined by one link, for tests/tb_link.cpp: port A (die 0) and
-// port B (die 1), each with its register interface and bus master brought out.
-module link_pair #(
-    parameter int unsigned WIDTH   = 16,
-    parameter int unsigned LAT     = 8,
-    parameter int unsigned CREDITS = 8
+// Two die ports (die 0 and die 1) joined by one die_link, for tests/tb_link.cpp:
+// each port's register interface, memory port and accelerator-register port
+// are brought out, index = die.
+module link_pair
+    import die_link_pkg::*;
+#(
+    parameter int unsigned LAT       = 8,
+    parameter logic [63:0] MEM_BYTES = 64'h10000,
+    parameter logic [63:0] REG_BYTES = 64'h100
 )(
-    input  logic               clk,
-    input  logic               rst_n,
-    input  logic [1:0]         cfg_req,
-    input  logic [1:0]         cfg_we,
-    input  logic [63:0]        cfg_addr  [2],
-    input  logic [63:0]        cfg_wdata [2],
-    output logic [1:0]         cfg_ack,
-    output logic [63:0]        cfg_rdata [2],
-    output logic [1:0]         m_req,
-    output logic [1:0]         m_we,
-    output logic [1:0]         m_line,
-    output logic [63:0]        m_addr    [2],
-    output logic [63:0]        m_wdata   [2],
-    output logic [7:0]         m_wmask   [2],
-    input  logic [1:0]         m_gnt,
-    input  logic [511:0]       m_rline   [2],
-    output logic [1:0]         irq,
-    output logic [63:0]        flits     [2]
+    input  logic         clk,
+    input  logic         rst_n,
+    input  logic         up,
+    // registers and windows
+    input  logic [1:0]   s_req,
+    input  logic [1:0]   s_we,
+    input  logic [63:0]  s_addr  [2],
+    input  logic [63:0]  s_wdata [2],
+    input  logic [7:0]   s_wmask [2],
+    output logic [1:0]   s_ack,
+    output logic [63:0]  s_rdata [2],
+    // memory
+    output logic [1:0]   m_req,
+    output logic [1:0]   m_we,
+    output logic [63:0]  m_addr  [2],
+    output logic [511:0] m_wline [2],
+    output logic [63:0]  m_lmask [2],
+    input  logic [1:0]   m_gnt,
+    input  logic [511:0] m_rline [2],
+    // accelerator registers, reached by the other die
+    output logic [1:0]   t_req,
+    output logic [1:0]   t_we,
+    output logic [63:0]  t_off   [2],
+    output logic [63:0]  t_wdata [2],
+    output logic [7:0]   t_wmask [2],
+    input  logic [1:0]   t_ack,
+    input  logic [63:0]  t_rdata [2],
+    output logic [1:0]   irq
 );
-    logic [1:0]   tv, tr, td, rv, rr, rd;
-    logic [63:0]  ta [2], tm [2], ra [2], rm [2];
-    logic [511:0] tq [2], rq [2];
-    genvar p;
-    generate
-        for (p = 0; p < 2; p++) begin : gen_port
-            die_port #(.NLINK(1), .NUM_HARTS(1), .DIE_ID(p), .RAM_BYTES(64'h10000)) u_port (
-                .clk(clk), .rst_n(rst_n),
-                .cfg_req(cfg_req[p]), .cfg_we(cfg_we[p]), .cfg_addr(cfg_addr[p]), .cfg_wdata(cfg_wdata[p]),
-                .cfg_ack(cfg_ack[p]), .cfg_rdata(cfg_rdata[p]),
-                .tx_valid(tv[p]), .tx_ready(tr[p]), .tx_doorbell(td[p]), .tx_addr(ta[p]),
-                .tx_data(tq[p]), .tx_mask(tm[p]),
-                .rx_valid(rv[p]), .rx_ready(rr[p]), .rx_doorbell(rd[p]), .rx_addr(ra[p]),
-                .rx_data(rq[p]), .rx_mask(rm[p]),
-                .m_req(m_req[p]), .m_we(m_we[p]), .m_line(m_line[p]), .m_addr(m_addr[p]),
-                .m_wdata(m_wdata[p]), .m_wmask(m_wmask[p]), .m_gnt(m_gnt[p]), .m_rline(m_rline[p]),
-                .irq(irq[p])
-            );
+    logic      tqv [2], tqr [2], tcv [2], tcr [2], rqv [2], rqr [2], rcv [2], rcr [2];
+    link_req_t tq [2], rq [2];
+    link_cpl_t tc [2], rc [2];
+    for (genvar p = 0; p < 2; p++) begin : gen_port
+        localparam int unsigned O = 1 - p;                 // the other die
+        logic      [ND-1:0] vq, vc, yq, yc;
+        link_req_t [ND-1:0] iq;
+        link_cpl_t [ND-1:0] ic;
+        logic               hdb_ready;
+        assign tqv[p] = vq[O];
+        assign tcv[p] = vc[O];
+        assign rqr[p] = yq[O];
+        assign rcr[p] = yc[O];
+        always_comb begin
+            iq    = '0;
+            ic    = '0;
+            iq[O] = rq[p];
+            ic[O] = rc[p];
         end
-    endgenerate
-    die_link #(.WIDTH(WIDTH), .LAT(LAT), .CREDITS(CREDITS)) u_link (
+        die_port #(.SELF(2'(p)), .MEM_BYTES(MEM_BYTES), .REG_BYTES(REG_BYTES), .TIMEOUT(100000)) u_port (
+            .clk(clk), .rst_n(rst_n), .link_up(ND'(up) << O),
+            .treq_valid(vq), .treq_ready(ND'(tqr[p]) << O), .treq(tq[p]),
+            .tcpl_valid(vc), .tcpl_ready(ND'(tcr[p]) << O), .tcpl(tc[p]),
+            .rreq_valid(ND'(rqv[p]) << O), .rreq_ready(yq), .rreq(iq),
+            .rcpl_valid(ND'(rcv[p]) << O), .rcpl_ready(yc), .rcpl(ic),
+            .s_req(s_req[p]), .s_we(s_we[p]), .s_addr(s_addr[p]), .s_wdata(s_wdata[p]), .s_wmask(s_wmask[p]),
+            .s_ack(s_ack[p]), .s_rdata(s_rdata[p]),
+            .m_req(m_req[p]), .m_we(m_we[p]), .m_addr(m_addr[p]), .m_wline(m_wline[p]), .m_lmask(m_lmask[p]),
+            .m_gnt(m_gnt[p]), .m_rline(m_rline[p]),
+            .t_req(t_req[p]), .t_we(t_we[p]), .t_off(t_off[p]), .t_wdata(t_wdata[p]), .t_wmask(t_wmask[p]),
+            .t_ack(t_ack[p]), .t_rdata(t_rdata[p]),
+            .hdb_valid(1'b0), .hdb_ready(hdb_ready), .hdb_data(64'd0), .irq(irq[p])
+        );
+        wire unused_ok = &{1'b0, vq, vc, yq, yc, hdb_ready};
+    end
+    die_link #(.LAT(LAT)) u_link (
         .clk(clk), .rst_n(rst_n),
-        .a_tx_valid(tv[0]), .a_tx_ready(tr[0]), .a_tx_doorbell(td[0]), .a_tx_addr(ta[0]),
-        .a_tx_data(tq[0]), .a_tx_mask(tm[0]),
-        .a_rx_valid(rv[0]), .a_rx_ready(rr[0]), .a_rx_doorbell(rd[0]), .a_rx_addr(ra[0]),
-        .a_rx_data(rq[0]), .a_rx_mask(rm[0]),
-        .b_tx_valid(tv[1]), .b_tx_ready(tr[1]), .b_tx_doorbell(td[1]), .b_tx_addr(ta[1]),
-        .b_tx_data(tq[1]), .b_tx_mask(tm[1]),
-        .b_rx_valid(rv[1]), .b_rx_ready(rr[1]), .b_rx_doorbell(rd[1]), .b_rx_addr(ra[1]),
-        .b_rx_data(rq[1]), .b_rx_mask(rm[1]),
-        .a_to_b_flits(flits[0]), .b_to_a_flits(flits[1])
+        .a_treq_valid(tqv[0]), .a_treq_ready(tqr[0]), .a_treq(tq[0]),
+        .a_tcpl_valid(tcv[0]), .a_tcpl_ready(tcr[0]), .a_tcpl(tc[0]),
+        .a_rreq_valid(rqv[0]), .a_rreq_ready(rqr[0]), .a_rreq(rq[0]),
+        .a_rcpl_valid(rcv[0]), .a_rcpl_ready(rcr[0]), .a_rcpl(rc[0]),
+        .b_treq_valid(tqv[1]), .b_treq_ready(tqr[1]), .b_treq(tq[1]),
+        .b_tcpl_valid(tcv[1]), .b_tcpl_ready(tcr[1]), .b_tcpl(tc[1]),
+        .b_rreq_valid(rqv[1]), .b_rreq_ready(rqr[1]), .b_rreq(rq[1]),
+        .b_rcpl_valid(rcv[1]), .b_rcpl_ready(rcr[1]), .b_rcpl(rc[1])
     );
 endmodule : link_pair

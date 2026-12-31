@@ -16,8 +16,8 @@ bcroner/BDECAD). Almost all of the die is L3.
             |   |slice |slice |slice |slice       slice|slice |  20 MiB  |
             |   +--+---+--+---+--+---+--+--- ... --+---+--+---+  each    |
             |      |      |      |      |          |      |             |
-            |   128 HBM pseudo-channels (4 x 16 GB stacks)               |
-            |   3 x PCIe x16 to the other dies, PCIe x4 to the 4 TB NVMe  |
+            |   128 HBM pseudo-channels (4 x 8 GB stacks)                |
+            |   link port to the other dies (LINKS.md); NVMe port (IP)    |
             +-------------------------------------------------------------+
 ```
 
@@ -50,7 +50,7 @@ chip, and BFS over them runs at L3 latency instead of HBM latency.
 ## Blocks
 
 ### CPU cluster
-Four BriansRISCV cores (RV64IM + Zicsr/Zifencei with M/S/U modes and Sv39, out of order; no atomics on this die) with their own
+Four BriansRISCV cores (RV64IMFDC + Zicsr/Zifencei with M/S/U modes, Sv39 and PMP, out of order; no atomics on this die) with their own
 L1I and L1D, unchanged from BriansChip. They boot from the ROM at 0x1000, run
 the OS-side code and drive the engines through memory-mapped registers.
 
@@ -87,8 +87,6 @@ from START to GOAL with an on-chip visited map of VCAP entries (65,536 at full
 size), then the path walked back and written to memory. It reports found, path
 length and states visited, and flags overflow when the map would be more than
 half full (the CPU then runs that search in software).
-
-The package link port's registers are at 0x3000_0000 (`docs/PACKAGE.md`).
 
 ## Register map (base 0x2000_0000)
 
@@ -130,8 +128,8 @@ The package link port's registers are at 0x3000_0000 (`docs/PACKAGE.md`).
   bit, weight and target; `kb_test`, which builds a 1,200-entry Knowledge Bank
   over 400 states (negative states, shared buckets, dead ends) and checks 40
   searches against a C port of `executeBFS`, including overflow.
-- **agi-isa**: the official riscv-tests (rv64ui, rv64um, rv64mi, rv64si; -p and,
-  for ui and um, -v under virtual memory) through the L1s, L3 and HBM model:
-  149 of 149 pass.
+- **agi-isa**: the official riscv-tests (rv64ui, um, uf, ud, uc, mi, si; -p and,
+  for the user-level ones, -v under virtual memory) through the L1s, L3 and HBM model:
+  198 of 198 pass.
 
 Results are in the README.

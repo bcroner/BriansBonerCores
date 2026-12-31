@@ -38,16 +38,18 @@ jobs:
       - run: make cpu-lint-full
 
   package:
-    name: Package, four dies and six links
+    name: Four-die package, end to end
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y $TOOLS
-      - run: make package-test
+      - run: make pkg-test
+      - run: make pkg-lint-full
 
   linux:
-    name: Linux 6.6 boot on the CPU die RTL
+    name: SMP Linux 6.6 and BusyBox on the CPU die RTL
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y $TOOLS gcc-riscv64-linux-gnu device-tree-compiler flex bison bc
