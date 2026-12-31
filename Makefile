@@ -117,6 +117,9 @@ $(B)/sw/cpu/%.elf: sw/%.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
 #   rv64ui-*-ma_data     (misaligned accesses trap; they are not done in hardware)
 RVT_REPO   := https://github.com/riscv-software-src/riscv-tests.git
 RVT_COMMIT := 7cd98fb4c6c96ef2b9c98f232a3538d444eb089e
+# the extensions are part of the build folder's name, so that a folder left from a
+# core without them is not taken for this one's
+RVT_FP     := fdc
 RVT_SKIP   := breakpoint|ma_data
 RVT_INC    := $(firstword $(wildcard /usr/lib/picolibc/riscv64-unknown-elf/include /usr/riscv64-unknown-elf/include))
 RVT_OPTS    = -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -mabi=lp64 $(if $(RVT_INC),-isystem $(RVT_INC))
@@ -130,10 +133,10 @@ $(B)/riscv-tests/src/.ok:
 $(B)/riscv-tests/%/.ok: $(B)/riscv-tests/src/.ok
 	rm -rf $(@D) && mkdir -p $(@D) && cp -R $(B)/riscv-tests/src/env $(B)/riscv-tests/src/isa $(@D)/
 	$(MAKE) -C $(@D)/isa -k -j $(J) XLEN=64 RISCV_PREFIX=$(RV_PREFIX) \
-	    RISCV_GCC_OPTS="$(RVT_OPTS) -march=$(if $(filter noa,$*),rv64imfdc,rv64imafdc)_zicsr_zifencei" \
-	    rv64ui rv64um rv64uf rv64ud rv64uc rv64mi rv64si $(if $(filter noa,$*),,rv64ua) > $(@D)/build.log 2>&1 || true
+	    RISCV_GCC_OPTS="$(RVT_OPTS) -march=$(if $(filter noa-%,$*),rv64im$(RVT_FP),rv64ima$(RVT_FP))_zicsr_zifencei" \
+	    rv64ui rv64um rv64uf rv64ud rv64uc rv64mi rv64si $(if $(filter noa-%,$*),,rv64ua) > $(@D)/build.log 2>&1 || true
 	touch $@
-riscv-tests: $(B)/riscv-tests/a/.ok $(B)/riscv-tests/noa/.ok
+riscv-tests: $(B)/riscv-tests/a-$(RVT_FP)/.ok $(B)/riscv-tests/noa-$(RVT_FP)/.ok
 rvt_list = $(shell ls $(B)/riscv-tests/$(1)/isa 2>/dev/null | grep -E '^rv64($(2))-[pv]-[a-z_0-9]+$$' | grep -v -E '$(RVT_SKIP)')
 
 # ------------------------------------------------ BriansAGIOptimizer die
@@ -150,8 +153,8 @@ $(AGI_SIM): $(AGI_RTL) tb/tb_agi.cpp
 agi-sim: $(AGI_SIM)
 agi-sw: $(AGI_SIM) $(AGI_PROGS:%=$(B)/sw/agi/%.elf)
 	$(AGI_SIM) $(AGI_PROGS:%=+elf=$(B)/sw/agi/%.elf) +maxcycles=50000000
-agi-isa: $(AGI_SIM) $(B)/riscv-tests/noa/.ok
-	$(AGI_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/noa/isa/,$(call rvt_list,noa,ui|um|uf|ud|uc|mi|si))
+agi-isa: $(AGI_SIM) $(B)/riscv-tests/noa-$(RVT_FP)/.ok
+	$(AGI_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/noa-$(RVT_FP)/isa/,$(call rvt_list,noa-$(RVT_FP),ui|um|uf|ud|uc|mi|si))
 agi-test: agi-lint agi-sw agi-isa
 
 # ------------------------------------------------ BriansRISCV-256 CPU die
@@ -181,8 +184,8 @@ $(CPU_SIM): $(CPU_RTL) tb/tb_cpu.cpp tb/nvme_device.hpp
 cpu-sim: $(CPU_SIM)
 cpu-sw: $(CPU_SIM) $(CPU_PROGS:%=$(B)/sw/cpu/%.elf)
 	$(CPU_SIM) $(CPU_PROGS:%=+elf=$(B)/sw/cpu/%.elf) +maxcycles=50000000
-cpu-isa: $(CPU_SIM) $(B)/riscv-tests/a/.ok
-	$(CPU_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/a/isa/,$(call rvt_list,a,ui|um|ua|uf|ud|uc|mi|si))
+cpu-isa: $(CPU_SIM) $(B)/riscv-tests/a-$(RVT_FP)/.ok
+	$(CPU_SIM) +maxcycles=5000000 $(addprefix +elf=$(B)/riscv-tests/a-$(RVT_FP)/isa/,$(call rvt_list,a-$(RVT_FP),ui|um|ua|uf|ud|uc|mi|si))
 # the NVMe drive on its PCIe port: on a clean link, and with one beat in 300 damaged
 cpu-nvme: $(CPU_SIM) $(B)/sw/cpu/nvme_test.elf
 	$(CPU_SIM) +elf=$(B)/sw/cpu/nvme_test.elf +nvme +verbose +maxcycles=50000000
