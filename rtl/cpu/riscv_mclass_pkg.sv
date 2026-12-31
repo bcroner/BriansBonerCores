@@ -3,8 +3,9 @@
 // The core is a superscalar out-of-order RV64IMAFDC + Zicsr + Zifencei
 // core: register renaming onto a physical register file, a reorder buffer with
 // precise traps, an issue queue with busy-table wakeup, NUM_ALU single-cycle
-// integer/branch/address pipes and one multiply/divide unit. Loads, stores and
-// CSR accesses are performed in order at retirement.
+// integer/branch/address pipes and one multiply/divide unit. Loads run out of
+// order (load_unit.sv, on the CPU die); stores and CSR accesses are performed in
+// order at retirement.
 //
 // Every size below can be overridden at build time for testing, e.g.
 //   +define+BRV_WIDTH=2 +define+BRV_ROB=16  (Verilator command line)
@@ -37,6 +38,18 @@ package riscv_mclass_pkg;
 `else
     localparam int unsigned NUM_ALU = 6;         // single-cycle ALU / branch / AGU pipes
 `endif
+
+`ifdef BRV_LQ
+    localparam int unsigned LQ_ENTRIES = `BRV_LQ;
+`else
+    localparam int unsigned LQ_ENTRIES = 64;     // loads done or on their way before retirement (power of 2)
+`endif
+`ifdef BRV_SQ
+    localparam int unsigned SQ_ENTRIES = `BRV_SQ;
+`else
+    localparam int unsigned SQ_ENTRIES = 64;     // stores between dispatch and retirement (power of 2)
+`endif
+    localparam int unsigned LQ_BITS       = $clog2(LQ_ENTRIES);
 
     localparam int unsigned PHYS_REG_BITS = $clog2(PHYS_INT_REGS);
     localparam int unsigned ROB_IDX_BITS  = $clog2(ROB_ENTRIES);

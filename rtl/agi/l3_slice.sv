@@ -164,6 +164,7 @@ module l3_slice #(
     end
     assign in_ready = !r_v || r_done;
 
+    wire          wr_en   = f_v || do_full || (do_hit && r_we);
     // ---------------- the write of this cycle: old line, new bytes ----------------
     logic [511:0]  line, merged, wsrc, w_data;
     logic [63:0]   w_mask;
@@ -200,7 +201,8 @@ module l3_slice #(
         logic        w, hi;
         logic [63:0] o, v, res;
         wsrc = w_data;
-        for (int d = 0; d < 8; d++) begin
+        {w, hi, o, v, res} = '0;
+        if (w_amo[5]) for (int d = 0; d < 8; d++) begin
             w   = w_mask[8*d +: 8] != 8'hFF;
             hi  = w_mask[8*d + 4] && w;
             o   = line[64*d +: 64];
@@ -210,12 +212,12 @@ module l3_slice #(
                 res = amo_op(w_amo[4:0], 1'b1, {32'd0, o[63:32]}, {32'd0, v[63:32]});
                 res = {res[31:0], 32'd0};
             end
-            if (w_amo[5] && |w_mask[8*d +: 8]) wsrc[64*d +: 64] = res;
+            if (|w_mask[8*d +: 8]) wsrc[64*d +: 64] = res;
         end
-        for (int b = 0; b < 64; b++)
+        merged = line;
+        if (wr_en) for (int b = 0; b < 64; b++)
             merged[8*b +: 8] = w_mask[b] ? wsrc[8*b +: 8] : line[8*b +: 8];
     end
-    wire          wr_en   = f_v || do_full || (do_hit && r_we);
     wire [XB-1:0] wr_slot = f_v ? slot(f_set, m_way[f_i]) : slot(r_set, do_hit ? hway : vway);
 
     // ---------------- memory: victims first, then the lines ----------------

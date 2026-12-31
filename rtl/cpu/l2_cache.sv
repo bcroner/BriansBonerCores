@@ -4,6 +4,11 @@
 //   D side   the L1D's port. Line reads are looked up here; stores, atomics and
 //            device accesses pass to the crossbar one at a time, as before
 //   I side   the L1I's port
+//   E side   lines for loads that run out of order (load_unit.sv), one request per
+//            cycle, any number under way: answered by address, from here (e_v[0])
+//            or as the line comes from the crossbar (e_v[1]). e_ok: the line is what
+//            memory holds in this cycle. e_nack: no miss slot free, or the read in
+//            flight is too old; ask again
 //   P side   lines the core is about to load (load_touch.sv): looked up and
 //            fetched, answered to nobody. A prefetch is a hint: it is dropped
 //            when the line is here, on its way, or no miss slot is free
@@ -54,6 +59,16 @@ module l2_cache #(
     input  logic [63:0]   i_addr,
     output logic          i_gnt,
     output logic [511:0]  i_rline,
+    // loads that run out of order
+    input  logic          e_req,
+    input  logic [63:0]   e_addr,
+    output logic          e_take,
+    output logic          e_nack,
+    output logic [63:0]   e_nack_addr,
+    output logic [1:0]        e_v,
+    output logic [1:0]        e_ok,
+    output logic [1:0][63:0]  e_v_addr,
+    output logic [1:0][511:0] e_line,
     // prefetch hints (physical addresses in RAM)
     input  logic          pf_valid,
     input  logic [63:0]   pf_addr,
@@ -111,7 +126,7 @@ module l2_cache #(
     endfunction
 
     // ---------------- miss slots ----------------
-    logic [NMSHR-1:0]          mv, msent, mpois, mwd, mwi;    // valid, accepted, poisoned, L1D / L1I waits
+    logic [NMSHR-1:0]          mv, msent, mpois, mwd, mwi, mwe;    // valid, accepted, poisoned, L1D / L1I / loads wait
     logic [NMSHR-1:0][LAB-1:0] ml;
 
     // is line l written die-wide in this cycle
@@ -136,7 +151,7 @@ module l2_cache #(
     logic [LAB-1:0] nl_l;
 
     // ---------------- S0: a returning line first, then L1D, L1I, prefetches ----------------
-    typedef enum logic [1:0] { O_D, O_I, O_P, O_FILL } op_e;
+    typedef enum logic [2:0] { O_D, O_I, O_E, O_P, O_FILL } op_e;
     logic           s0_v;
     op_e            s0_op;
     logic [LAB-1:0] s0_l;
@@ -147,11 +162,13 @@ module l2_cache #(
         if (!rsp_valid) begin
             if (d_look && dst == R_IDLE)      begin s0_op = O_D; s0_l = ln(d_addr); end
             else if (i_look && ist == R_IDLE) begin s0_op = O_I; s0_l = ln(i_addr); end
+            else if (e_req)                   begin s0_op = O_E; s0_l = ln(e_addr); end
             else if (pq_n != '0)              begin s0_op = O_P; s0_l = pq[pq_h]; end
             else if (nl_v)                    begin s0_op = O_P; s0_l = nl_l; end
             else s0_v = 1'b0;
         end
     end
+    assign e_take = s0_v && s0_op == O_E;
     wire pq_pop = s0_v && s0_op == O_P && pq_n != '0;
     wire nl_pop = s0_v && s0_op == O_P && pq_n == '0;
 
@@ -185,14 +202,18 @@ module l2_cache #(
     end
     wire s1_look  = s1_v && s1_op != O_FILL;
     wire s1_dem   = s1_op == O_D || s1_op == O_I;
-    wire s1_join  = s1_look && s1_dem && !hit && m_take;
-    // prefetches leave two slots for the L1D and the L1I
+    wire s1_e     = s1_look && s1_op == O_E;
+    wire s1_join  = (s1_e || (s1_look && s1_dem)) && !hit && m_take;
+    // early loads and prefetches leave two slots for the L1D and the L1I
     wire s1_new   = s1_look && !hit && !m_hit && (s1_dem ? m_free : m_nfree > 2);
     wire s1_keep  = s1_v && s1_op == O_FILL && !mpois[s1_id] && !touched(s1_l);
+    assign e_nack      = s1_e && !hit && !s1_join && !s1_new;
+    assign e_nack_addr = RAM_BASE + {(58-LAB)'(0), s1_l, 6'd0};
     wire [XB-1:0] fslot = {s1_l[SB-1:0], vway};
 
     // ---------------- S2: data ----------------
-    logic          s2_d, s2_i;
+    logic          s2_d, s2_i, s2_e, s2_old;              // s2_old: written while it was looked up
+    logic [LAB-1:0] s2_l;
     logic [XB-1:0] s2_slot;
     wire  [511:0]  s2_line = data_mem[s2_slot];
 
@@ -210,6 +231,17 @@ module l2_cache #(
     assign d_rline = rd_d ? rsp_line : s2_line;
     assign i_rline = rd_i ? rsp_line : s2_i ? s2_line : bus_rline;
 
+    always_comb begin
+        e_v[0]      = s2_e;
+        e_ok[0]     = !s2_old && !touched(s2_l);
+        e_v_addr[0] = RAM_BASE + {(58-LAB)'(0), s2_l, 6'd0};
+        e_line[0]   = s2_line;
+        e_v[1]      = rsp_valid && mwe[MB'(rsp_id)];
+        e_ok[1]     = !mpois[MB'(rsp_id)] && !touched(ml[MB'(rsp_id)]);
+        e_v_addr[1] = RAM_BASE + {(58-LAB)'(0), ml[MB'(rsp_id)], 6'd0};
+        e_line[1]   = rsp_line;
+    end
+
     // ---------------- crossbar requests: pass-through first, then misses ----------------
     logic          sn_v;
     logic [MB-1:0] sn;
@@ -219,7 +251,7 @@ module l2_cache #(
         for (int k = int'(NMSHR) - 1; k >= 0; k--)
             if (mv[k] && !msent[k]) begin sn_v = 1'b1; sn = MB'(k); end
         for (int k = int'(NMSHR) - 1; k >= 0; k--)
-            if (mv[k] && !msent[k] && (mwd[k] || mwi[k])) sn = MB'(k);
+            if (mv[k] && !msent[k] && (mwd[k] || mwi[k] || mwe[k])) sn = MB'(k);
         bus_req   = ord || sn_v;
         bus_ord_d = ord && sel_d;
         bus_split = !ord;
@@ -235,11 +267,11 @@ module l2_cache #(
         if (!rst_n) begin
             valid <= '0;
             rr    <= '0;
-            mv <= '0; msent <= '0; mpois <= '0; mwd <= '0; mwi <= '0; ml <= '0;
+            mv <= '0; msent <= '0; mpois <= '0; mwd <= '0; mwi <= '0; mwe <= '0; ml <= '0;
             dst <= R_IDLE; ist <= R_IDLE;
             pq <= '0; pq_n <= '0; pq_h <= '0; pq_t <= '0; nl_v <= 1'b0; nl_l <= '0;
             s1_v <= 1'b0; s1_op <= O_D; s1_l <= '0; s1_id <= '0; s1_data <= '0;
-            s2_d <= 1'b0; s2_i <= 1'b0; s2_slot <= '0;
+            s2_d <= 1'b0; s2_i <= 1'b0; s2_e <= 1'b0; s2_old <= 1'b0; s2_l <= '0; s2_slot <= '0;
             o_busy <= 1'b0; o_d <= 1'b0;
         end else begin
             // pass-through
@@ -268,6 +300,9 @@ module l2_cache #(
             // S1 -> S2
             s2_d    <= s1_look && s1_op == O_D && hit;
             s2_i    <= s1_look && s1_op == O_I && hit;
+            s2_e    <= s1_e && hit;
+            s2_old  <= touched(s1_l);
+            s2_l    <= s1_l;
             s2_slot <= {s1_l[SB-1:0], hway};
 
             // miss slots
@@ -275,7 +310,9 @@ module l2_cache #(
             for (int k = 0; k < int'(NMSHR); k++)
                 if (mv[k] && msent[k] && touched(ml[k])) mpois[k] <= 1'b1;
             if (s1_join) begin
-                if (s1_op == O_D) mwd[m_idx] <= 1'b1; else mwi[m_idx] <= 1'b1;
+                if (s1_op == O_D) mwd[m_idx] <= 1'b1;
+                if (s1_op == O_I) mwi[m_idx] <= 1'b1;
+                if (s1_op == O_E) mwe[m_idx] <= 1'b1;
             end
             if (s1_new) begin
                 mv[m_new]    <= 1'b1;
@@ -284,6 +321,7 @@ module l2_cache #(
                 ml[m_new]    <= s1_l;
                 mwd[m_new]   <= s1_op == O_D;
                 mwi[m_new]   <= s1_op == O_I;
+                mwe[m_new]   <= s1_op == O_E;
                 if (s1_op == O_I && s1_l[5:0] != '1) begin nl_v <= 1'b1; nl_l <= s1_l + 1'b1; end   // same 4 KB page
             end
 
@@ -314,6 +352,7 @@ module l2_cache #(
                 mv[s1_id]  <= 1'b0;
                 mwd[s1_id] <= 1'b0;
                 mwi[s1_id] <= 1'b0;
+                mwe[s1_id] <= 1'b0;
                 if (s1_keep) begin
                     valid[fslot]    <= 1'b1;
                     tag_mem[fslot]  <= s1_l[LAB-1:SB];

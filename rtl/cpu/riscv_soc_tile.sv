@@ -74,8 +74,15 @@ module riscv_soc_tile
     logic            branch_flush, pf_valid;
     logic [63:0]     pf_addr;
     logic [XLEN-1:0] recover_pc;
+    // loads that run out of order
+    logic [1:0][63:0]  l1_pa, l1_data, ans_addr;
+    logic [1:0]        l1_hit, ans_v, ans_ok;
+    logic              e_req, e_take, e_nack;
+    logic [63:0]       e_addr, e_nack_addr;
+    logic [1:0][511:0] ans_line;
 
-    riscv_mclass_top #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A), .TOUCH(L2_SETS != 0)) u_core (
+    riscv_mclass_top #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A), .OOO_LOADS(L2_SETS != 0),
+                       .SNOOP_K(SNOOP_K)) u_core (
         .clk           (clk),
         .rst_n         (rst_n),
         .hart_id_i     (64'(hart_id_i)),
@@ -97,6 +104,23 @@ module riscv_soc_tile
         .damo_f5_o     (damo_op),
         .dready_i      (dready),
         .drdata_i      (drdata),
+        .l1_pa_o       (l1_pa),
+        .l1_hit_i      (l1_hit),
+        .l1_data_i     (l1_data),
+        .e_req_o       (e_req),
+        .e_addr_o      (e_addr),
+        .e_take_i      (e_take),
+        .e_nack_i      (e_nack),
+        .e_nack_addr_i (e_nack_addr),
+        .ans_v_i       (ans_v),
+        .ans_ok_i      (ans_ok),
+        .ans_addr_i    (ans_addr),
+        .ans_line_i    (ans_line),
+        .snoop_valid_i (snoop_valid_i),
+        .snoop_addr_i  (snoop_addr_i),
+        .snoop_wmask_i (snoop_wmask_i),
+        .inval_valid_i (inval_valid_i),
+        .inval_addr_i  (inval_addr_i),
         .pf_valid_o    (pf_valid),
         .pf_addr_o     (pf_addr),
         .irq_msip_i    (irq_msip_i),
@@ -153,6 +177,12 @@ module riscv_soc_tile
         .amo_i        (damo_op),
         .ready_o      (dready),
         .rdata_o      (drdata),
+        .l_pa_i       (l1_pa),
+        .l_hit_o      (l1_hit),
+        .l_data_o     (l1_data),
+        .f_valid_i    (ans_v & ans_ok),
+        .f_addr_i     (ans_addr),
+        .f_line_i     (ans_line),
         .bus_req_o    (d_req),
         .bus_we_o     (d_we),
         .bus_line_o   (d_line),
@@ -181,6 +211,8 @@ module riscv_soc_tile
             .d_req(d_req), .d_we(d_we), .d_line(d_line), .d_addr(d_addr), .d_atom(d_atom),
             .d_gnt(d_gnt), .d_rdata(d_rdata), .d_rline(d_rline),
             .i_req(i_req), .i_addr(i_addr), .i_gnt(i_gnt), .i_rline(i_rline),
+            .e_req(e_req), .e_addr(e_addr), .e_take(e_take), .e_nack(e_nack), .e_nack_addr(e_nack_addr),
+            .e_v(ans_v), .e_ok(ans_ok), .e_v_addr(ans_addr), .e_line(ans_line),
             .pf_valid(pf_valid), .pf_addr(pf_addr),
             .bus_req(bus_req_o), .bus_ord_d(ord_d), .bus_split(bus_split_o), .bus_id(bus_id_o),
             .bus_line(bus_line_o), .bus_addr(bus_addr_o), .bus_acc(bus_acc_i), .bus_gnt(bus_gnt_i),
@@ -230,7 +262,11 @@ module riscv_soc_tile
         assign d_rdata     = bus_rdata_i;
         assign bus_split_o = 1'b0;
         assign bus_id_o    = '0;
-        wire unused_l2 = &{1'b0, pf_valid, pf_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
+        assign {e_take, e_nack, ans_v, ans_ok} = '0;
+        assign e_nack_addr = '0;
+        assign ans_addr    = '0;
+        assign ans_line    = '0;
+        wire unused_l2 = &{1'b0, e_req, e_addr, pf_valid, pf_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
     end
     endgenerate
 
