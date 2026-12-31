@@ -16,7 +16,7 @@ bcroner/BDECAD). Almost all of the die is L3.
             |   |slice |slice |slice |slice       slice|slice |  20 MiB  |
             |   +--+---+--+---+--+---+--+--- ... --+---+--+---+  each    |
             |      |      |      |      |          |      |             |
-            |   128 HBM pseudo-channels (4 x 16 GB stacks)               |
+            |   128 HBM pseudo-channels (4 x 8 GB stacks)                |
             |   3 x PCIe x16 to the other dies, PCIe x4 to the 4 TB NVMe  |
             +-------------------------------------------------------------+
 ```

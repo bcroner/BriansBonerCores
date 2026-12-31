@@ -8,7 +8,7 @@
 //   L3       one write-back slice per HBM pseudo-channel (l3_slice.sv):
 //            NCH x L3_SETS x L3_WAYS x 64 bytes; at full size
 //            128 x 16384 x 20 x 64 B = 2.5 GiB
-//   Memory   NCH HBM pseudo-channel ports (64 GB: 4 x 16 GB HBM3 stacks)
+//   Memory   NCH HBM pseudo-channel ports (32 GB: 4 x 8 GB HBM3 stacks)
 //   Devices  boot ROM, CLINT, UART, test status (chip_periph.sv);
 //            accelerator registers at 0x2000_0000 (agi_ctrl.sv)
 //
@@ -31,7 +31,7 @@ module agi_die
     parameter int unsigned RZN_NB    = 32,
     parameter int unsigned G_VCAP    = 65536,
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,      // 64 GB
+    parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,      // 32 GB
     localparam int unsigned M        = 1 + RZN_LANES + 1,
     localparam int unsigned TW       = $clog2(M),
     localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))

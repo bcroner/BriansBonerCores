@@ -1,5 +1,5 @@
 // Device tree for booting Linux on the BriansRISCV-256 CPU die in simulation
-// (one hart; memory is the first 256 MB of the die's 64 GB).
+// (one hart; memory is the first 256 MB of the die's 32 GB).
 /dts-v1/;
 
 / {

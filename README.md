@@ -10,8 +10,8 @@ BDECAD, from phones to mini-ITX workstations.
 | **BriansSupercompute** | 3SAT acceleration for getfactors | here, the BonerCore accelerator (`rtl/boner_*`); full die in bcroner/BriansSupercompute |
 | **BriansArch** | graphics and the AGSI utility language | bcroner/BriansArch |
 
-Every die has 64 GB of memory (4 × 16 GB) and its own 4 TB NVMe, and talks to
-the other three over PCIe x16: 256 GB and 16 TB per package. Two tiers of the
+Every die has 32 GB of memory (4 × 8 GB) and its own 4 TB NVMe, and talks to
+the other three over PCIe x16: 128 GB and 16 TB per package. Two tiers of the
 same silicon: low power (LPDDR5X, low clocks) for phones, tablets, laptops and
 robot brains, and high power (HBM, high clocks) for mini-ITX with a custom
 80 Plus Platinum 1,600 W supply. Full Linux on all of them, with an
