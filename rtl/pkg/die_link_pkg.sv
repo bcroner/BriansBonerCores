@@ -8,6 +8,7 @@ package die_link_pkg;
     localparam int unsigned ND = 4;                   // dies in a package
     /* verilator lint_off UNUSEDPARAM */              // a die names only some of its peers
     localparam logic [1:0] DIE_CPU = 2'd0, DIE_AGI = 2'd1, DIE_SC = 2'd2, DIE_ARCH = 2'd3;
+    localparam logic [7:0] TAG_PKG2 = 8'hFF;          // a request the gateway sends for package 2 (pkg_gateway.sv)
     /* verilator lint_on UNUSEDPARAM */
 
     typedef enum logic [2:0] {

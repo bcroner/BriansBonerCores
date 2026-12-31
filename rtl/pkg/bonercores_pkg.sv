@@ -8,8 +8,9 @@
 //
 // Six full-duplex links (die_link.sv) join them. The CPU and AGI dies bring
 // their memory pseudo-channels out; the other two hold their working state on
-// die. The x_* ports lead to the second package (pkg_gateway.sv); tie the
-// inputs low without one. One clock drives everything here; on silicon each die has its own and
+// die. The x_* ports lead to the second package from the CPU die
+// (pkg_gateway.sv); tie the inputs low without one. die_on holds the other three
+// dies in reset and their links down, as when they are powered off. One clock drives everything here; on silicon each die has its own and
 // the link controllers cross between them.
 module bonercores_pkg
     import die_link_pkg::*;
@@ -69,7 +70,10 @@ module bonercores_pkg
     // test status of the host die
     output logic                         exit_valid,
     output logic [63:0]                  exit_code,
-    // package-to-package link, on the BriansArch die
+    // power: [1] AGI, [2] Supercompute, [3] BriansArch ([0], the CPU die, is always on)
+    input  logic [ND-1:0]                die_on,
+    // package-to-package link, on the CPU die
+    input  logic                             x_up,
     output logic                             x_tx_req_valid,
     output logic [pkg_link_pkg::REQ_W-1:0]   x_tx_req,
     input  logic                             x_rx_req_valid,
@@ -89,6 +93,7 @@ module bonercores_pkg
     link_req_t [ND-1:0][ND-1:0] rq;
     link_cpl_t [ND-1:0][ND-1:0] rc;
 
+    wire [ND-1:0] on = die_on | ND'(1);
     for (genvar a = 0; a < int'(ND); a++) begin : gen_a
         // no die is linked to itself
         assign up[a][a]  = 1'b0;
@@ -99,8 +104,8 @@ module bonercores_pkg
         assign rq[a][a]  = '0;
         assign rc[a][a]  = '0;
         for (genvar b = a + 1; b < int'(ND); b++) begin : gen_b
-            assign up[a][b] = 1'b1;
-            assign up[b][a] = 1'b1;
+            assign up[a][b] = on[a] && on[b];
+            assign up[b][a] = on[a] && on[b];
             die_link #(.LAT(LINK_LAT)) u_link (
                 .clk(clk), .rst_n(rst_n),
                 .a_treq_valid(tqv[a][b]), .a_treq_ready(tqr[a][b]), .a_treq(tq[a]),
@@ -114,6 +119,29 @@ module bonercores_pkg
             );
         end
     end
+
+    // the CPU die's link port, and the gateway to package 2 between it and the links
+    logic      [ND-1:0] g_up, g_tqv, g_tqr, g_tcv, g_tcr, g_rqv, g_rqr, g_rcv, g_rcr;
+    link_req_t          g_tq;
+    link_cpl_t          g_tc;
+    link_req_t [ND-1:0] g_rq;
+    link_cpl_t [ND-1:0] g_rc;
+    logic               g_rst_n;
+    assign g_up = up[DIE_CPU] | (ND'(x_up) << DIE_CPU);
+    reset_sync u_gate_rst (.clk(clk), .rst_n_in(rst_n), .rst_n_out(g_rst_n));
+    pkg_gateway #(.SELF(DIE_CPU)) u_gate (
+        .clk(clk), .rst_n(g_rst_n), .x_up(x_up), .l_up(up[DIE_CPU]),
+        .l_treq_valid(tqv[DIE_CPU]), .l_treq_ready(tqr[DIE_CPU]), .l_treq(tq[DIE_CPU]),
+        .l_tcpl_valid(tcv[DIE_CPU]), .l_tcpl_ready(tcr[DIE_CPU]), .l_tcpl(tc[DIE_CPU]),
+        .l_rreq_valid(rqv[DIE_CPU]), .l_rreq_ready(rqr[DIE_CPU]), .l_rreq(rq[DIE_CPU]),
+        .l_rcpl_valid(rcv[DIE_CPU]), .l_rcpl_ready(rcr[DIE_CPU]), .l_rcpl(rc[DIE_CPU]),
+        .d_treq_valid(g_tqv), .d_treq_ready(g_tqr), .d_treq(g_tq),
+        .d_tcpl_valid(g_tcv), .d_tcpl_ready(g_tcr), .d_tcpl(g_tc),
+        .d_rreq_valid(g_rqv), .d_rreq_ready(g_rqr), .d_rreq(g_rq),
+        .d_rcpl_valid(g_rcv), .d_rcpl_ready(g_rcr), .d_rcpl(g_rc),
+        .x_tx_req_valid(x_tx_req_valid), .x_tx_req(x_tx_req), .x_rx_req_valid(x_rx_req_valid), .x_rx_req(x_rx_req),
+        .x_tx_rsp_valid(x_tx_rsp_valid), .x_tx_rsp(x_tx_rsp), .x_rx_rsp_valid(x_rx_rsp_valid), .x_rx_rsp(x_rx_rsp)
+    );
 
     logic [CPU_NCH-1:0]            c_mon_wr;
     logic [CPU_NCH-1:0][CCAW-1:0]  c_mon_addr;
@@ -130,11 +158,11 @@ module bonercores_pkg
         .uart_tx_valid(cpu_tx_valid), .uart_tx_data(cpu_tx_data),
         .exit_valid(exit_valid), .exit_code(exit_code),
         .uart_rx_valid(cpu_rx_valid), .uart_rx_ready(cpu_rx_ready), .uart_rx_data(cpu_rx_data),
-        .link_up(up[DIE_CPU]),
-        .treq_valid(tqv[DIE_CPU]), .treq_ready(tqr[DIE_CPU]), .treq(tq[DIE_CPU]),
-        .tcpl_valid(tcv[DIE_CPU]), .tcpl_ready(tcr[DIE_CPU]), .tcpl(tc[DIE_CPU]),
-        .rreq_valid(rqv[DIE_CPU]), .rreq_ready(rqr[DIE_CPU]), .rreq(rq[DIE_CPU]),
-        .rcpl_valid(rcv[DIE_CPU]), .rcpl_ready(rcr[DIE_CPU]), .rcpl(rc[DIE_CPU]),
+        .link_up(g_up),
+        .treq_valid(g_tqv), .treq_ready(g_tqr), .treq(g_tq),
+        .tcpl_valid(g_tcv), .tcpl_ready(g_tcr), .tcpl(g_tc),
+        .rreq_valid(g_rqv), .rreq_ready(g_rqr), .rreq(g_rq),
+        .rcpl_valid(g_rcv), .rcpl_ready(g_rcr), .rcpl(g_rc),
         .ext_irq_i(32'd0), .core_stall(c_stall), .minstret(c_minstret)
     );
     assign cpu_minstret0 = c_minstret[0];
@@ -149,7 +177,7 @@ module bonercores_pkg
     logic [63:0]                   a_exit_code;
     agi_die #(.NUM_CORES(AGI_CORES), .NCH(AGI_NCH), .L3_SETS(AGI_SETS), .L3_WAYS(AGI_WAYS), .RZN_LANES(RZN_LANES),
               .RZN_MAXN(RZN_MAXN), .G_VCAP(G_VCAP)) u_agi (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n && on[DIE_AGI]),
         .hbm_req_valid(agi_req_valid), .hbm_req_ready(agi_req_ready), .hbm_req_we(agi_req_we),
         .hbm_req_addr(agi_req_addr), .hbm_req_wdata(agi_req_wdata), .hbm_req_wmask(agi_req_wmask),
         .hbm_req_tag(agi_req_tag), .hbm_rsp_valid(agi_rsp_valid), .hbm_rsp_tag(agi_rsp_tag), .hbm_rsp_rdata(agi_rsp_rdata),
@@ -167,41 +195,21 @@ module bonercores_pkg
     assign agi_minstret0 = a_minstret[0];
 
     sc_die u_sc (
-        .clk(clk), .rst_n(rst_n), .link_up(up[DIE_SC]),
+        .clk(clk), .rst_n(rst_n && on[DIE_SC]), .link_up(up[DIE_SC]),
         .treq_valid(tqv[DIE_SC]), .treq_ready(tqr[DIE_SC]), .treq(tq[DIE_SC]),
         .tcpl_valid(tcv[DIE_SC]), .tcpl_ready(tcr[DIE_SC]), .tcpl(tc[DIE_SC]),
         .rreq_valid(rqv[DIE_SC]), .rreq_ready(rqr[DIE_SC]), .rreq(rq[DIE_SC]),
         .rcpl_valid(rcv[DIE_SC]), .rcpl_ready(rcr[DIE_SC]), .rcpl(rc[DIE_SC])
     );
 
-    // the BriansArch die behind the gateway to package 2
-    logic      [ND-1:0] ga_tqv, ga_tqr, ga_tcv, ga_tcr, ga_rqv, ga_rqr;
-    link_req_t          ga_tq;
-    link_cpl_t          ga_tc;
-    link_req_t [ND-1:0] ga_rq;
-    logic      [ND-1:0] ga_rcr;
-    pkg_gateway #(.SELF(DIE_ARCH)) u_gate (
-        .clk(clk), .rst_n(gate_rst_n),
-        .l_treq_valid(tqv[DIE_ARCH]), .l_treq_ready(tqr[DIE_ARCH]), .l_treq(tq[DIE_ARCH]),
-        .l_tcpl_valid(tcv[DIE_ARCH]), .l_tcpl_ready(tcr[DIE_ARCH]), .l_tcpl(tc[DIE_ARCH]),
-        .l_rreq_valid(rqv[DIE_ARCH]), .l_rreq_ready(rqr[DIE_ARCH]), .l_rreq(rq[DIE_ARCH]),
-        .l_rcpl_valid(rcv[DIE_ARCH]), .l_rcpl_ready(rcr[DIE_ARCH]), .l_rcpl(rc[DIE_ARCH]),
-        .d_treq_valid(ga_tqv), .d_treq_ready(ga_tqr), .d_treq(ga_tq),
-        .d_tcpl_valid(ga_tcv), .d_tcpl_ready(ga_tcr), .d_tcpl(ga_tc),
-        .d_rreq_valid(ga_rqv), .d_rreq_ready(ga_rqr), .d_rreq(ga_rq),
-        .x_tx_req_valid(x_tx_req_valid), .x_tx_req(x_tx_req), .x_rx_req_valid(x_rx_req_valid), .x_rx_req(x_rx_req),
-        .x_tx_rsp_valid(x_tx_rsp_valid), .x_tx_rsp(x_tx_rsp), .x_rx_rsp_valid(x_rx_rsp_valid), .x_rx_rsp(x_rx_rsp)
-    );
-    logic gate_rst_n;
-    reset_sync u_gate_rst (.clk(clk), .rst_n_in(rst_n), .rst_n_out(gate_rst_n));
     arch_die #(.ROWS(ARCH_ROWS), .COLS(ARCH_COLS)) u_arch (
-        .clk(clk), .rst_n(rst_n), .link_up(up[DIE_ARCH]),
-        .treq_valid(ga_tqv), .treq_ready(ga_tqr), .treq(ga_tq),
-        .tcpl_valid(ga_tcv), .tcpl_ready(ga_tcr), .tcpl(ga_tc),
-        .rreq_valid(ga_rqv), .rreq_ready(ga_rqr), .rreq(ga_rq),
-        .rcpl_valid('0), .rcpl_ready(ga_rcr), .rcpl('0)
+        .clk(clk), .rst_n(rst_n && on[DIE_ARCH]), .link_up(up[DIE_ARCH]),
+        .treq_valid(tqv[DIE_ARCH]), .treq_ready(tqr[DIE_ARCH]), .treq(tq[DIE_ARCH]),
+        .tcpl_valid(tcv[DIE_ARCH]), .tcpl_ready(tcr[DIE_ARCH]), .tcpl(tc[DIE_ARCH]),
+        .rreq_valid(rqv[DIE_ARCH]), .rreq_ready(rqr[DIE_ARCH]), .rreq(rq[DIE_ARCH]),
+        .rcpl_valid(rcv[DIE_ARCH]), .rcpl_ready(rcr[DIE_ARCH]), .rcpl(rc[DIE_ARCH])
     );
 
     wire unused_ok = &{1'b0, c_mon_wr, c_mon_addr, c_mon_wdata, c_mon_wmask, c_stall, a_mon_wr, a_mon_addr,
-                       a_mon_wdata, a_mon_wmask, a_stall, a_rx_ready, a_exit_valid, a_exit_code, ga_rcr};
+                       a_mon_wdata, a_mon_wmask, a_stall, a_rx_ready, a_exit_valid, a_exit_code};
 endmodule : bonercores_pkg

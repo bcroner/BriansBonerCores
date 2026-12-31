@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
     constexpr unsigned CTW = 2, ATW = 3;              // $clog2(2 cores + 1), $clog2(4 RZN lanes + 3)
     top->cpu_req_ready = (1u << NCH) - 1;
     top->agi_req_ready = (1u << NCH) - 1;
+    top->die_on = 0xF;                                 // and no package 2: x_up stays 0
     top->rst_n = 0;
     for (int i = 0; i < 8; ++i) { top->clk = !top->clk; top->eval(); }
     top->clk = 0;

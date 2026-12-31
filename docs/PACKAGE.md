@@ -20,7 +20,7 @@ This is package 1 of two. Package 2 holds two BriansOmnibus CPUs and two
 BWGFGPU graphics dies, 32 GB each, and drives the screens; its specification
 and RTL are in
 [bcroner/BriansChip](https://github.com/bcroner/BriansChip/blob/second-package/docs/PACKAGE2.md).
-One link joins the two, at the BriansArch die (`rtl/pkg/pkg_gateway.sv`,
+One link joins the two, at the CPU die (`rtl/pkg/pkg_gateway.sv`,
 `docs/LINKS.md`). The eight dies hold 256 GB together.
 
 ## Die-to-die links

@@ -16,7 +16,7 @@ between them, running software together in simulation.
 Every die has 32 GB of memory (4 × 8 GB) and its own 4 TB NVMe, and talks to
 the other three over PCIe x16: 128 GB and 16 TB per package. A second package, two BriansOmnibus CPUs
 and two BWGFGPU graphics dies in bcroner/BriansChip, adds 128 GB and drives the
-screens; the BriansArch die holds the link to it. Two tiers of the
+screens; the CPU die holds the link to it. Two tiers of the
 same silicon: low power (LPDDR5X, low clocks) for phones, tablets, laptops and
 robot brains, and high power (HBM, high clocks) for mini-ITX with a custom
 80 Plus Platinum 1,600 W supply. Full Linux on all of them, with an

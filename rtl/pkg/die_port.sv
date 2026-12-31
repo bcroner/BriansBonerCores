@@ -21,7 +21,10 @@
 //                 read [0] busy, [1] done, [2] error
 // Peer windows: 0x4000_0000 + d * 0x1000_0000, the peer's accelerator
 // registers from offset 0. A write is posted; a read waits for the answer.
-// An access to this die's own window, to a link that is down, or one that times
+// This die's own number stands for the second package: a doorbell from it sets
+// that bit and mailbox, and on the CPU die, which holds the link to it, the own
+// window and DMA peer lead there (pkg_gateway.sv).
+// An access to a window that leads nowhere, to a link that is down, or one that times
 // out reads all ones, as on PCIe.
 //
 // A push is done when a read of its last line has come back, so its data is
@@ -39,8 +42,8 @@ module die_port
 )(
     input  logic                  clk,
     input  logic                  rst_n,
-    input  logic [ND-1:0]         link_up,
-    // links (index: the peer's die number; the own entry is unused)
+    input  logic [ND-1:0]         link_up,             // own entry: package 2 is there and this die is the way to it
+    // links (index: the peer's die number; the own entry leads to the gateway)
     output logic [ND-1:0]         treq_valid,
     input  logic [ND-1:0]         treq_ready,
     output link_req_t             treq,                // the same packet to every link
@@ -83,7 +86,7 @@ module die_port
     input  logic [63:0]           hdb_data,
     output logic                  irq
 );
-    wire [ND-1:0] up = link_up & ~(ND'(1) << SELF);
+    wire [ND-1:0] up = link_up;
 
     // ---------------- registers ----------------
     logic [7:0]             pend, en, set;
@@ -206,6 +209,7 @@ module die_port
     end
     link_req_t rq;
     assign rq = rreq[tsel];
+    wire [1:0] bell = (rq.tag == TAG_PKG2) ? SELF : tsel;     // package 2 uses this die's own number
     /* verilator lint_off UNSIGNED */            // dies whose range starts at 0 or is empty
     wire   rq_mem_ok = rq.addr >= MEM_BASE && rq.addr - MEM_BASE < MEM_BYTES;
     wire   rq_reg_ok = rq.addr < REG_BYTES;
@@ -263,7 +267,7 @@ module die_port
     always_comb begin
         set    = '0;
         if (rreq_valid[tsel] && rreq_ready[tsel]) begin
-            if (rq.op == LK_MSG) set[{1'b0, tsel}] = 1'b1;
+            if (rq.op == LK_MSG) set[{1'b0, bell}] = 1'b1;
             else if ((rq.op inside {LK_MEM_WR, LK_MEM_RD}) ? !rq_mem_ok : !rq_reg_ok) set[6] = 1'b1;
         end
         set[7] = w_wait && !wc_valid && w_timer >= TIMEOUT;
@@ -319,7 +323,7 @@ module die_port
                     tcpl.tag <= rq.tag;
                     tcpl.err <= 1'b0;
                     case (rq.op)
-                        LK_MSG: mbox[tsel] <= rq.data[63:0];
+                        LK_MSG: mbox[bell] <= rq.data[63:0];
                         LK_MEM_WR, LK_MEM_RD:
                             if (rq_mem_ok) ts <= T_MEM;
                             else if (rq.op == LK_MEM_RD) begin tcpl.err <= 1'b1; tcpl.data <= '1; ts <= T_CPL; end
