@@ -7,6 +7,7 @@
 package die_link_pkg;
     localparam int unsigned ND = 4;                   // dies in a package
     /* verilator lint_off UNUSEDPARAM */              // a die names only some of its peers
+    localparam int unsigned HTW = 3;                  // tag on the dies' memory channels: an L3 slice's miss slot
     localparam logic [1:0] DIE_CPU = 2'd0, DIE_AGI = 2'd1, DIE_SC = 2'd2, DIE_ARCH = 2'd3;
     /* verilator lint_on UNUSEDPARAM */
 

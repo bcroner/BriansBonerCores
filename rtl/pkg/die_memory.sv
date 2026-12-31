@@ -6,7 +6,9 @@
 // many reads in flight (die_port's memory interface). Everything meets in the
 // L3, so all of them see the same memory. An address outside memory reads
 // zeros and ignores writes; the masters check before they ask.
-module die_memory #(
+module die_memory
+    import die_link_pkg::*;
+#(
     parameter int unsigned NM        = 2,
     parameter int unsigned NCH       = 128,
     parameter int unsigned L3_SETS   = 4096,
@@ -42,7 +44,9 @@ module die_memory #(
     output logic [NCH-1:0][CAW-1:0] hbm_req_addr,
     output logic [NCH-1:0][511:0]   hbm_req_wdata,
     output logic [NCH-1:0][63:0]    hbm_req_wmask,
+    output logic [NCH-1:0][HTW-1:0] hbm_req_tag,
     input  logic [NCH-1:0]          hbm_rsp_valid,
+    input  logic [NCH-1:0][HTW-1:0] hbm_rsp_tag,
     input  logic [NCH-1:0][511:0]   hbm_rsp_rdata
 );
     localparam int unsigned M   = NM + 1;
@@ -51,7 +55,7 @@ module die_memory #(
     logic [NCH-1:0][CAW-1:0] f_addr;
     logic [NCH-1:0][511:0]   f_wdata, f_rsp_rdata;
     logic [NCH-1:0][63:0]    f_wmask;
-    logic [NCH-1:0][STW-1:0] f_tag, f_rsp_tag, f_htag;
+    logic [NCH-1:0][STW-1:0] f_tag, f_rsp_tag;
     logic [M-1:0]            gnt;
     logic [M-1:0][511:0]     rline;
     logic [M-1:0][63:0]      rdata;
@@ -78,7 +82,7 @@ module die_memory #(
     assign x_acc   = racc || gnt[NM];
 
     for (genvar c = 0; c < int'(NCH); c++) begin : gen_l3
-        l3_slice #(.SETS(L3_SETS), .WAYS(L3_WAYS), .CAW(CAW), .TW(STW)) u_l3 (
+        l3_slice #(.SETS(L3_SETS), .WAYS(L3_WAYS), .CAW(CAW), .TW(STW), .NMSHR(1 << HTW)) u_l3 (
             .clk(clk), .rst_n(rst_n),
             .in_valid(f_valid[c]), .in_ready(f_ready[c]), .in_we(f_we[c]), .in_addr(f_addr[c]),
             .in_wdata(f_wdata[c]), .in_wmask(f_wmask[c]), .in_tag(f_tag[c]), .in_amo(6'd0),
@@ -86,9 +90,8 @@ module die_memory #(
             .out_rsp_rdata(f_rsp_rdata[c]),
             .hbm_valid(hbm_req_valid[c]), .hbm_ready(hbm_req_ready[c]), .hbm_we(hbm_req_we[c]),
             .hbm_addr(hbm_req_addr[c]), .hbm_wdata(hbm_req_wdata[c]), .hbm_wmask(hbm_req_wmask[c]),
-            .hbm_tag(f_htag[c]), .hbm_rsp_valid(hbm_rsp_valid[c]), .hbm_rsp_tag('0), .hbm_rsp_rdata(hbm_rsp_rdata[c])
+            .hbm_tag(hbm_req_tag[c]), .hbm_rsp_valid(hbm_rsp_valid[c]), .hbm_rsp_tag(hbm_rsp_tag[c]), .hbm_rsp_rdata(hbm_rsp_rdata[c])
         );
     end
-    wire unused_ok = &{1'b0, rdata, rline[NM], inval_valid, inval_addr, io_we, io_line, io_addr, io_wdata, io_wmask,
-                       f_htag};
+    wire unused_ok = &{1'b0, rdata, rline[NM], inval_valid, inval_addr, io_we, io_line, io_addr, io_wdata, io_wmask};
 endmodule : die_memory

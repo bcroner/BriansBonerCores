@@ -42,8 +42,6 @@ module bonercores_pkg
     parameter int unsigned LINK_LAT   = 8,
     parameter int unsigned MEM_QD     = 16,          // requests each memory controller can hold
     parameter logic [63:0] RAM_BYTES  = 64'h8_0000_0000,      // 32 GB on each die with memory
-    localparam int unsigned CTW  = $clog2(CPU_CORES + 1),
-    localparam int unsigned ATW  = $clog2(RZN_LANES + 3),
     localparam int unsigned CCAW = $clog2(RAM_BYTES / 64'd64 / 64'(CPU_NCH)),
     localparam int unsigned ACAW = $clog2(RAM_BYTES / 64'd64 / 64'(AGI_NCH)),
     localparam int unsigned SCAW = $clog2(RAM_BYTES / 64'd64 / 64'(SC_NCH)),
@@ -92,8 +90,8 @@ module bonercores_pkg
     logic [CPU_NCH-1:0][CCAW-1:0]  cpu_req_addr;
     logic [CPU_NCH-1:0][511:0]     cpu_req_wdata, cpu_rsp_rdata;
     logic [CPU_NCH-1:0][63:0]      cpu_req_wmask;
-    logic [CPU_NCH-1:0][CTW-1:0]   cpu_req_tag, cpu_rsp_tag;
-    mem_channels #(.NCH(CPU_NCH), .CAW(CCAW), .TW(CTW), .QD(MEM_QD)) u_cpu_mem (
+    logic [CPU_NCH-1:0][HTW-1:0]   cpu_req_tag, cpu_rsp_tag;
+    mem_channels #(.NCH(CPU_NCH), .CAW(CCAW), .TW(HTW), .QD(MEM_QD)) u_cpu_mem (
         .clk(clk), .rst_n(rst_n), .phy_ready(mem_phy_ready),
         .req_valid(cpu_req_valid), .req_ready(cpu_req_ready), .req_we(cpu_req_we), .req_addr(cpu_req_addr),
         .req_wdata(cpu_req_wdata), .req_wmask(cpu_req_wmask), .req_tag(cpu_req_tag),
@@ -106,8 +104,8 @@ module bonercores_pkg
     logic [AGI_NCH-1:0][ACAW-1:0]  agi_req_addr;
     logic [AGI_NCH-1:0][511:0]     agi_req_wdata, agi_rsp_rdata;
     logic [AGI_NCH-1:0][63:0]      agi_req_wmask;
-    logic [AGI_NCH-1:0][ATW-1:0]   agi_req_tag, agi_rsp_tag;
-    mem_channels #(.NCH(AGI_NCH), .CAW(ACAW), .TW(ATW), .QD(MEM_QD)) u_agi_mem (
+    logic [AGI_NCH-1:0][HTW-1:0]   agi_req_tag, agi_rsp_tag;
+    mem_channels #(.NCH(AGI_NCH), .CAW(ACAW), .TW(HTW), .QD(MEM_QD)) u_agi_mem (
         .clk(clk), .rst_n(rst_n), .phy_ready(mem_phy_ready),
         .req_valid(agi_req_valid), .req_ready(agi_req_ready), .req_we(agi_req_we), .req_addr(agi_req_addr),
         .req_wdata(agi_req_wdata), .req_wmask(agi_req_wmask), .req_tag(agi_req_tag),
@@ -120,9 +118,8 @@ module bonercores_pkg
     logic [SC_NCH-1:0][SCAW-1:0]  sc_req_addr;
     logic [SC_NCH-1:0][511:0]     sc_req_wdata, sc_rsp_rdata;
     logic [SC_NCH-1:0][63:0]      sc_req_wmask;
-    logic [SC_NCH-1:0][0:0]   sc_req_tag, sc_rsp_tag;
-    assign sc_req_tag = '0;                      // an L3 slice has one request in flight
-    mem_channels #(.NCH(SC_NCH), .CAW(SCAW), .TW(1), .QD(MEM_QD)) u_sc_mem (
+    logic [SC_NCH-1:0][HTW-1:0]   sc_req_tag, sc_rsp_tag;
+    mem_channels #(.NCH(SC_NCH), .CAW(SCAW), .TW(HTW), .QD(MEM_QD)) u_sc_mem (
         .clk(clk), .rst_n(rst_n), .phy_ready(mem_phy_ready),
         .req_valid(sc_req_valid), .req_ready(sc_req_ready), .req_we(sc_req_we), .req_addr(sc_req_addr),
         .req_wdata(sc_req_wdata), .req_wmask(sc_req_wmask), .req_tag(sc_req_tag),
@@ -135,9 +132,8 @@ module bonercores_pkg
     logic [ARCH_NCH-1:0][NCAW-1:0]  arch_req_addr;
     logic [ARCH_NCH-1:0][511:0]     arch_req_wdata, arch_rsp_rdata;
     logic [ARCH_NCH-1:0][63:0]      arch_req_wmask;
-    logic [ARCH_NCH-1:0][0:0]   arch_req_tag, arch_rsp_tag;
-    assign arch_req_tag = '0;                      // an L3 slice has one request in flight
-    mem_channels #(.NCH(ARCH_NCH), .CAW(NCAW), .TW(1), .QD(MEM_QD)) u_arch_mem (
+    logic [ARCH_NCH-1:0][HTW-1:0]   arch_req_tag, arch_rsp_tag;
+    mem_channels #(.NCH(ARCH_NCH), .CAW(NCAW), .TW(HTW), .QD(MEM_QD)) u_arch_mem (
         .clk(clk), .rst_n(rst_n), .phy_ready(mem_phy_ready),
         .req_valid(arch_req_valid), .req_ready(arch_req_ready), .req_we(arch_req_we), .req_addr(arch_req_addr),
         .req_wdata(arch_req_wdata), .req_wmask(arch_req_wmask), .req_tag(arch_req_tag),
@@ -245,8 +241,8 @@ module bonercores_pkg
         .rreq_valid(rqv[DIE_SC]), .rreq_ready(rqr[DIE_SC]), .rreq(rq[DIE_SC]),
         .rcpl_valid(rcv[DIE_SC]), .rcpl_ready(rcr[DIE_SC]), .rcpl(rc[DIE_SC]),
         .hbm_req_valid(sc_req_valid), .hbm_req_ready(sc_req_ready), .hbm_req_we(sc_req_we),
-        .hbm_req_addr(sc_req_addr), .hbm_req_wdata(sc_req_wdata), .hbm_req_wmask(sc_req_wmask),
-        .hbm_rsp_valid(sc_rsp_valid), .hbm_rsp_rdata(sc_rsp_rdata)
+        .hbm_req_addr(sc_req_addr), .hbm_req_wdata(sc_req_wdata), .hbm_req_wmask(sc_req_wmask), .hbm_req_tag(sc_req_tag),
+        .hbm_rsp_valid(sc_rsp_valid), .hbm_rsp_tag(sc_rsp_tag), .hbm_rsp_rdata(sc_rsp_rdata)
     );
 
     arch_die #(.ROWS(ARCH_ROWS), .COLS(ARCH_COLS), .GROUP_UNITS(ARCH_GROUP), .NCH(ARCH_NCH), .L3_SETS(ARCH_SETS),
@@ -257,10 +253,10 @@ module bonercores_pkg
         .rreq_valid(rqv[DIE_ARCH]), .rreq_ready(rqr[DIE_ARCH]), .rreq(rq[DIE_ARCH]),
         .rcpl_valid(rcv[DIE_ARCH]), .rcpl_ready(rcr[DIE_ARCH]), .rcpl(rc[DIE_ARCH]),
         .hbm_req_valid(arch_req_valid), .hbm_req_ready(arch_req_ready), .hbm_req_we(arch_req_we),
-        .hbm_req_addr(arch_req_addr), .hbm_req_wdata(arch_req_wdata), .hbm_req_wmask(arch_req_wmask),
-        .hbm_rsp_valid(arch_rsp_valid), .hbm_rsp_rdata(arch_rsp_rdata)
+        .hbm_req_addr(arch_req_addr), .hbm_req_wdata(arch_req_wdata), .hbm_req_wmask(arch_req_wmask), .hbm_req_tag(arch_req_tag),
+        .hbm_rsp_valid(arch_rsp_valid), .hbm_rsp_tag(arch_rsp_tag), .hbm_rsp_rdata(arch_rsp_rdata)
     );
 
     wire unused_ok = &{1'b0, n_bad, n_rep, c_mon_wr, c_mon_addr, c_mon_wdata, c_mon_wmask, c_stall, a_mon_wr, a_mon_addr,
-                       a_mon_wdata, a_mon_wmask, a_stall, a_rx_ready, a_exit_valid, a_exit_code, sc_rsp_tag, arch_rsp_tag};
+                       a_mon_wdata, a_mon_wmask, a_stall, a_rx_ready, a_exit_valid, a_exit_code};
 endmodule : bonercores_pkg

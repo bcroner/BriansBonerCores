@@ -51,9 +51,9 @@ module cpu_die
     output logic [NCH-1:0][CAW-1:0] hbm_req_addr,
     output logic [NCH-1:0][511:0]   hbm_req_wdata,
     output logic [NCH-1:0][63:0]    hbm_req_wmask,
-    output logic [NCH-1:0][TW-1:0]  hbm_req_tag,
+    output logic [NCH-1:0][HTW-1:0] hbm_req_tag,
     input  logic [NCH-1:0]          hbm_rsp_valid,
-    input  logic [NCH-1:0][TW-1:0]  hbm_rsp_tag,
+    input  logic [NCH-1:0][HTW-1:0] hbm_rsp_tag,
     input  logic [NCH-1:0][511:0]   hbm_rsp_rdata,
     // write monitor (debug/trace): every write as it enters the L3
     output logic [NCH-1:0]          mon_wr,
@@ -175,7 +175,7 @@ module cpu_die
     logic [NCH-1:0][63:0]    s_wmask;
     localparam int unsigned STW = TW + 1 + BUS_IDB;
     logic [NCH-1:0]          s_rsp_ready;
-    logic [NCH-1:0][STW-1:0] s_tag, s_rsp_tag, s_htag;
+    logic [NCH-1:0][STW-1:0] s_tag, s_rsp_tag;
     logic [NCH-1:0][5:0]     s_amo;
     logic         io_req, io_we, io_line, io_busy, io_ack;
     logic [63:0]  io_addr, io_wdata, io_rdata;
@@ -199,17 +199,16 @@ module cpu_die
     // ---------------- L3: one slice per pseudo-channel ----------------
     generate
         for (c = 0; c < NCH; c++) begin : gen_l3
-            l3_slice #(.SETS(L3_SETS), .WAYS(L3_WAYS), .CAW(CAW), .TW(STW)) u_l3 (
+            l3_slice #(.SETS(L3_SETS), .WAYS(L3_WAYS), .CAW(CAW), .TW(STW), .NMSHR(1 << HTW)) u_l3 (
                 .clk(clk), .rst_n(rst_sync_n),
                 .in_valid(s_valid[c]), .in_ready(s_ready[c]), .in_we(s_we[c]), .in_addr(s_addr[c]),
                 .in_wdata(s_wdata[c]), .in_wmask(s_wmask[c]), .in_tag(s_tag[c]), .in_amo(s_amo[c]),
                 .out_rsp_valid(s_rsp_valid[c]), .out_rsp_ready(s_rsp_ready[c]), .out_rsp_tag(s_rsp_tag[c]), .out_rsp_rdata(s_rsp_rdata[c]),
                 .hbm_valid(hbm_req_valid[c]), .hbm_ready(hbm_req_ready[c]), .hbm_we(hbm_req_we[c]),
                 .hbm_addr(hbm_req_addr[c]), .hbm_wdata(hbm_req_wdata[c]), .hbm_wmask(hbm_req_wmask[c]),
-                .hbm_tag(s_htag[c]), .hbm_rsp_valid(hbm_rsp_valid[c]), .hbm_rsp_tag(STW'(hbm_rsp_tag[c])),
+                .hbm_tag(hbm_req_tag[c]), .hbm_rsp_valid(hbm_rsp_valid[c]), .hbm_rsp_tag(hbm_rsp_tag[c]),
                 .hbm_rsp_rdata(hbm_rsp_rdata[c])
             );
-            assign hbm_req_tag[c] = s_htag[c][TW-1:0];      // a slice has one request in flight
             assign mon_wr[c]    = s_valid[c] && s_ready[c] && s_we[c];
             assign mon_addr[c]  = s_addr[c];
             assign mon_wdata[c] = s_wdata[c];
@@ -297,5 +296,5 @@ module cpu_die
     assign t_amo[NUM_CORES]  = '0;
 
     wire unused_ok = &{1'b0, commit_valid[0], p_twe, p_toff, p_twdata, p_twmask, p_hrdy, t_rdata[NUM_CORES], t_rline[NUM_CORES],
-                       s_htag, gm_addr[63:28], nvme_intx};
+                       gm_addr[63:28], nvme_intx};
 endmodule : cpu_die

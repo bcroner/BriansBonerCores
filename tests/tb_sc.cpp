@@ -21,7 +21,7 @@
 static constexpr unsigned NCH = 4, CAW = 27, RQ = 3 + 8 + 64 + 64 + 512, CP = 8 + 1 + 512;
 static constexpr uint64_t RAM = 0x80000000ull, LANE0 = 0x10000;
 using Line = std::array<uint32_t, 16>;
-struct Pending { uint64_t at; Line d; };
+struct Pending { uint64_t at; Line d; unsigned tag; };
 static std::unordered_map<uint64_t, Line> mem;
 static std::array<std::deque<Pending>, NCH> q;
 static std::unique_ptr<Vsc_die> t;
@@ -44,7 +44,7 @@ static bool cpl_err;
 static void tick() {                             // inputs are set; afterwards the outputs of the next cycle hold
     t->hbm_rsp_valid = 0;
     for (unsigned c = 0; c < NCH; ++c)
-        if (!q[c].empty() && q[c].front().at <= cycle) { t->hbm_rsp_valid |= 1u << c; for (unsigned i = 0; i < 16; ++i) t->hbm_rsp_rdata[c * 16 + i] = q[c].front().d[i]; }
+        if (!q[c].empty() && q[c].front().at <= cycle) { t->hbm_rsp_valid |= 1u << c; t->hbm_rsp_tag = (t->hbm_rsp_tag & ~(7u << (3 * c))) | q[c].front().tag << (3 * c); for (unsigned i = 0; i < 16; ++i) t->hbm_rsp_rdata[c * 16 + i] = q[c].front().d[i]; }
     t->clk = 0; t->eval();
     for (unsigned c = 0; c < NCH; ++c) {
         if (t->hbm_rsp_valid >> c & 1) q[c].pop_front();
@@ -53,7 +53,7 @@ static void tick() {                             // inputs are set; afterwards t
         if (t->hbm_req_we >> c & 1) {
             for (unsigned i = 0; i < 64; ++i)
                 if (get(t->hbm_req_wmask, c * 64 + i, 1)) reinterpret_cast<uint8_t*>(L.data())[i] = uint8_t(t->hbm_req_wdata[c * 16 + i / 4] >> (8 * (i % 4)));
-        } else q[c].push_back({cycle + 60, L});
+        } else q[c].push_back({cycle + 60, L, unsigned(t->hbm_req_tag >> (3 * c) & 7)});
     }
     got_cpl = t->tcpl_valid & 1;
     if (got_cpl) { for (unsigned i = 0; i < 16; ++i) cpl[i] = t->tcpl[i]; cpl_err = t->tcpl[16] & 1; }

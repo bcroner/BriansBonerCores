@@ -57,7 +57,9 @@ module sc_die
     output logic [NCH-1:0][CAW-1:0] hbm_req_addr,
     output logic [NCH-1:0][511:0]   hbm_req_wdata,
     output logic [NCH-1:0][63:0]    hbm_req_wmask,
+    output logic [NCH-1:0][HTW-1:0] hbm_req_tag,
     input  logic [NCH-1:0]          hbm_rsp_valid,
+    input  logic [NCH-1:0][HTW-1:0] hbm_rsp_tag,
     input  logic [NCH-1:0][511:0]   hbm_rsp_rdata
 );
     logic rst_sync_n;
@@ -97,8 +99,8 @@ module sc_die
         .x_req(x_req), .x_we(x_we), .x_id(x_id), .x_addr(x_addr), .x_wline(x_wline), .x_lmask(x_lmask),
         .x_acc(x_acc), .x_rsp_valid(x_rsp_valid), .x_rsp_id(x_rsp_id), .x_rsp_line(x_rsp_line),
         .hbm_req_valid(hbm_req_valid), .hbm_req_ready(hbm_req_ready), .hbm_req_we(hbm_req_we),
-        .hbm_req_addr(hbm_req_addr), .hbm_req_wdata(hbm_req_wdata), .hbm_req_wmask(hbm_req_wmask),
-        .hbm_rsp_valid(hbm_rsp_valid), .hbm_rsp_rdata(hbm_rsp_rdata)
+        .hbm_req_addr(hbm_req_addr), .hbm_req_wdata(hbm_req_wdata), .hbm_req_wmask(hbm_req_wmask), .hbm_req_tag(hbm_req_tag),
+        .hbm_rsp_valid(hbm_rsp_valid), .hbm_rsp_tag(hbm_rsp_tag), .hbm_rsp_rdata(hbm_rsp_rdata)
     );
 
     // ---------------- lanes ----------------

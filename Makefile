@@ -23,7 +23,7 @@ B         := build
 
 .PHONY: all test test-all clean sim \
         boner-test cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256 \
-        link mem-test sc-test pkg-lint pkg-lint-full pkg-sim pkg-sw pkg-test \
+        link l3-test mem-test sc-test pkg-lint pkg-lint-full pkg-sim pkg-sw pkg-test \
         agi-lint agi-lint-full agi-sim agi-sw agi-isa agi-test \
         cpu-lint cpu-lint-full cpu-lint-flat cpu-bench cpu-sim cpu-sw cpu-nvme cpu-isa cpu-test \
         riscv-tests linux-image linux-sim linux-boot synth
@@ -179,7 +179,7 @@ CORES ?= 64
 cpu-lint-flat:
 	$(VERILATOR) --lint-only -Wall --top-module cpu_die -GNUM_CORES=$(CORES) $(CPU_RTL)
 $(CPU_SIM): $(CPU_RTL) tb/tb_cpu.cpp tb/nvme_device.hpp
-	$(VSIM) --top-module cpu_die $(CPU_SMALL) -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(CPU_SIM_CORES) -DTB_TW=4 -I$(CURDIR)/tb" \
+	$(VSIM) --top-module cpu_die $(CPU_SMALL) -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(CPU_SIM_CORES) -DTB_TW=3 -I$(CURDIR)/tb" \
 	    --Mdir obj_cpu -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp
 cpu-sim: $(CPU_SIM)
 cpu-sw: $(CPU_SIM) $(CPU_PROGS:%=$(B)/sw/cpu/%.elf)
@@ -197,7 +197,7 @@ cpu-test: cpu-lint cpu-sw cpu-nvme cpu-isa
 cpu-bench: $(B)/sw/cpu/mem_bench.elf
 	set -e; for sets in 2048 0; do \
 	  $(VSIM) --top-module cpu_die -GNUM_CORES=1 -GNCH=16 -GL3_SETS=256 -GL3_WAYS=16 -GSNOOP_K=2 -GL2_SETS=$$sets \
-	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=16 -DTB_CORES=1 -DTB_TW=1" --Mdir obj_bench$$sets -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp > /dev/null; \
+	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=16 -DTB_CORES=1 -DTB_TW=3" --Mdir obj_bench$$sets -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp > /dev/null; \
 	  echo "== L2 with $$sets sets"; obj_bench$$sets/Vcpu_die +elf=$< +maxcycles=20000000; done
 
 # ------------------------------------------------ the package: four dies, six links
@@ -261,6 +261,12 @@ sc-test: $(B)/sw/pkg/worker_sat3.bin
 	    $(SC_RTL) tests/tb_sc.cpp > /dev/null
 	obj_sc/Vsc_die $< 10 5
 	obj_sc/Vsc_die $< 4 8
+# an L3 slice against a reference memory: tiny caches, so that lines fight
+l3-test:
+	set -e; for v in "-GSETS=4 -GWAYS=4" "-GSETS=4 -GWAYS=2 -GNMSHR=4" "-GSETS=2 -GWAYS=5"; do d=obj_l3_$$(echo $$v | tr -dc 0-9); \
+	  $(VERILATOR) -Wall --cc --exe --build -j $(J) -O3 -GCAW=16 -GTW=7 $$v -CFLAGS "-O2 -std=c++20" --top-module l3_slice \
+	    --Mdir $$d -o Vl3_slice rtl/agi/l3_slice.sv tests/tb_l3.cpp > /dev/null; \
+	  for seed in 1 2 3; do ./$$d/Vl3_slice $$seed || exit 1; done; done
 # a memory controller against a DRAM model that checks the timing rules: the
 # defaults, refresh every 300 cycles, and a small queue
 mem-test:
@@ -268,12 +274,11 @@ mem-test:
 	  $(VERILATOR) -Wall --cc --exe --build -j $(J) -O3 -GTW=6 $$v -CFLAGS "-O2 -std=c++20 -I$(CURDIR)/tb" --top-module mem_ctrl \
 	    --Mdir obj_mem_$$i -o Vmem_ctrl rtl/mem/mem_pkg.sv rtl/mem/mem_ctrl.sv tests/tb_mem.cpp > /dev/null; \
 	  ./obj_mem_$$i/Vmem_ctrl 1 && ./obj_mem_$$i/Vmem_ctrl 2; done
-pkg-test: link mem-test sc-test pkg-lint pkg-sw
+pkg-test: link l3-test mem-test sc-test pkg-lint pkg-sw
 
 # ------------------------------------------------ Linux on the CPU die
 # harts: 1, 2 or 4
 LINUX_CORES := 2
-LINUX_TW    := $(if $(filter 4,$(LINUX_CORES)),3,$(if $(filter 2,$(LINUX_CORES)),2,1))
 LINUX_SIM := obj_linux/Vcpu_die
 LINUX_ELF := $(B)/linux/fw_payload.elf
 
@@ -287,7 +292,7 @@ $(B)/linux/disk.img: Makefile
 	rm -f $@ && mke2fs -q -t ext2 -d $(B)/linux/disk $@ 4M
 $(LINUX_SIM): $(CPU_RTL) tb/tb_cpu.cpp tb/nvme_device.hpp
 	$(VSIM) --top-module cpu_die -GNUM_CORES=$(LINUX_CORES) -GNCH=4 -GL3_SETS=512 -GL3_WAYS=16 -GSNOOP_K=2 -GL2_SETS=512 -GL2_WAYS=8 \
-	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(LINUX_CORES) -DTB_TW=$(LINUX_TW) -I$(CURDIR)/tb" \
+	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(LINUX_CORES) -DTB_TW=3 -I$(CURDIR)/tb" \
 	    --Mdir obj_linux -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp
 linux-sim: $(LINUX_SIM)
 linux-boot: $(LINUX_SIM) $(LINUX_ELF) $(B)/linux/disk.img
