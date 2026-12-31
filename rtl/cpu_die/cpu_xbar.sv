@@ -37,7 +37,7 @@ module cpu_xbar #(
     parameter int unsigned QD        = 8,          // queue depth per slice
     parameter int unsigned CAW       = 28,         // slice line-address width
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,
+    parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,
     localparam int unsigned TW       = (M > 1) ? $clog2(M) : 1,
     localparam int unsigned CB       = (NS > 1) ? $clog2(NS) : 1,
     localparam int unsigned KB       = $clog2(K + 1),

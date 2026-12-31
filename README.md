@@ -13,8 +13,8 @@ BDECAD, from phones to mini-ITX workstations.
 The package itself is `rtl/pkg/bonercores_pkg.sv`: the four dies and the six links
 between them, running software together in simulation.
 
-Every die has 64 GB of memory (4 × 16 GB) and its own 4 TB NVMe, and talks to
-the other three over PCIe x16: 256 GB and 16 TB per package. Two tiers of the
+Every die has 32 GB of memory (4 × 8 GB) and its own 4 TB NVMe, and talks to
+the other three over PCIe x16: 128 GB and 16 TB per package. Two tiers of the
 same silicon: low power (LPDDR5X, low clocks) for phones, tablets, laptops and
 robot brains, and high power (HBM, high clocks) for mini-ITX with a custom
 80 Plus Platinum 1,600 W supply. Full Linux on all of them, with an
@@ -73,6 +73,7 @@ without CDCL.
 | `hello`, `smp_demo`, `coh_test`, `amo_test`, `priv_test` | CPU die, 8 harts | pass |
 | `hello`, `smp_demo`, `rzn_test`, `kb_test` | AGI die, 4 harts | pass; RZN engine bit-exact with RZNAI_AGI, graph engine with `executeBFS` |
 | DMA, doorbells, windows, interrupts, errors; RZN, CDCL and NAND work driven from the CPU die | package, all four dies | pass; results equal C models bit for bit |
+| link: random DMA, doorbell and window traffic, memory compared byte for byte | 3 link latencies | pass |
 | SMP Linux 6.6, BusyBox shell, power-off | CPU die, 2 cores | pass; see `docs/LINUX.md` and `linux/boot.log` |
 | lint, every warning on | both dies and the package, small and full size | clean |
 | BonerCore cosim, cluster, MMIO, DMA, CDCL (SAT and UNSAT), 4K streamer | | pass |

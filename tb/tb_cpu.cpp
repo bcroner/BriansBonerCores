@@ -131,7 +131,7 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
     std::deque<char> typing;
     std::string tail;                       // the console line being printed
 
-    constexpr unsigned CAW = 36 - 6 - __builtin_ctz(TB_NCH);   // 64 GB of HBM
+    constexpr unsigned CAW = 35 - 6 - __builtin_ctz(TB_NCH);   // 32 GB of HBM
 
     top->rst_n = 0;
     top->clk = 0;

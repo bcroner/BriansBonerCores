@@ -23,7 +23,7 @@ B         := build
 
 .PHONY: all test test-all clean sim \
         boner-test cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256 \
-        pkg-lint pkg-lint-full pkg-sim pkg-sw pkg-test \
+        link pkg-lint pkg-lint-full pkg-sim pkg-sw pkg-test \
         agi-lint agi-lint-full agi-sim agi-sw agi-isa agi-test \
         cpu-lint cpu-lint-full cpu-lint-flat cpu-sim cpu-sw cpu-isa cpu-test \
         riscv-tests linux-image linux-sim linux-boot synth
@@ -210,7 +210,14 @@ $(B)/sw/pkg/%.elf: sw/%.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
 	$(RV_PREFIX)gcc -march=rv64imc_zicsr_zifencei -DNUM_HARTS=2 $(RV_CFLAGS) sw/crt0.S $< -o $@
 pkg-sw: $(PKG_SIM) $(B)/sw/pkg/pkg_test.elf $(B)/sw/pkg/pkg_agi.elf
 	$(PKG_SIM) +cpu=$(B)/sw/pkg/pkg_test.elf +agi=$(B)/sw/pkg/pkg_agi.elf
-pkg-test: pkg-lint pkg-sw
+# two die ports and a link under random traffic, at three link latencies
+link:
+	set -e; for lat in 1 8 30; do \
+	  $(VERILATOR) -Wall --cc --exe --build -j $(J) -O3 -CFLAGS "-O2 -std=c++20" --top-module link_pair -GLAT=$$lat \
+	    --Mdir obj_link_$$lat -o Vlink_pair rtl/pkg/die_link_pkg.sv rtl/pkg/link_pipe.sv rtl/pkg/die_link.sv \
+	    rtl/pkg/die_port.sv tb/link_pair.sv tests/tb_link.cpp > /dev/null; \
+	  ./obj_link_$$lat/Vlink_pair +name=lat$$lat; done
+pkg-test: link pkg-lint pkg-sw
 
 # ------------------------------------------------ Linux on the CPU die
 # harts: 1, 2 or 4

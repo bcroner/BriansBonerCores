@@ -28,10 +28,11 @@ module bonercores_pkg
     parameter int unsigned ARCH_ROWS  = 16,
     parameter int unsigned ARCH_COLS  = 16,
     parameter int unsigned LINK_LAT   = 8,
+    parameter logic [63:0] RAM_BYTES  = 64'h8_0000_0000,      // 32 GB on each die with memory
     localparam int unsigned CTW  = $clog2(CPU_CORES + 1),
     localparam int unsigned ATW  = $clog2(RZN_LANES + 3),
-    localparam int unsigned CCAW = $clog2(64'h10_0000_0000 / 64'd64 / 64'(CPU_NCH)),
-    localparam int unsigned ACAW = $clog2(64'h10_0000_0000 / 64'd64 / 64'(AGI_NCH))
+    localparam int unsigned CCAW = $clog2(RAM_BYTES / 64'd64 / 64'(CPU_NCH)),
+    localparam int unsigned ACAW = $clog2(RAM_BYTES / 64'd64 / 64'(AGI_NCH))
 )(
     input  logic                         clk,
     input  logic                         rst_n,
@@ -111,7 +112,8 @@ module bonercores_pkg
     logic [CPU_NCH-1:0][63:0]      c_mon_wmask;
     logic [CPU_CORES-1:0]          c_stall;
     logic [63:0]                   c_minstret [CPU_CORES];
-    cpu_die #(.NUM_CORES(CPU_CORES), .NCH(CPU_NCH), .L3_SETS(CPU_SETS), .L3_WAYS(CPU_WAYS), .SNOOP_K(CPU_SNOOP)) u_cpu (
+    cpu_die #(.NUM_CORES(CPU_CORES), .NCH(CPU_NCH), .L3_SETS(CPU_SETS), .L3_WAYS(CPU_WAYS), .SNOOP_K(CPU_SNOOP),
+             .RAM_BYTES(RAM_BYTES)) u_cpu (
         .clk(clk), .rst_n(rst_n),
         .hbm_req_valid(cpu_req_valid), .hbm_req_ready(cpu_req_ready), .hbm_req_we(cpu_req_we),
         .hbm_req_addr(cpu_req_addr), .hbm_req_wdata(cpu_req_wdata), .hbm_req_wmask(cpu_req_wmask),
@@ -138,7 +140,7 @@ module bonercores_pkg
     logic                          a_rx_ready, a_exit_valid;
     logic [63:0]                   a_exit_code;
     agi_die #(.NUM_CORES(AGI_CORES), .NCH(AGI_NCH), .L3_SETS(AGI_SETS), .L3_WAYS(AGI_WAYS), .RZN_LANES(RZN_LANES),
-              .RZN_MAXN(RZN_MAXN), .G_VCAP(G_VCAP)) u_agi (
+              .RZN_MAXN(RZN_MAXN), .G_VCAP(G_VCAP), .RAM_BYTES(RAM_BYTES)) u_agi (
         .clk(clk), .rst_n(rst_n),
         .hbm_req_valid(agi_req_valid), .hbm_req_ready(agi_req_ready), .hbm_req_we(agi_req_we),
         .hbm_req_addr(agi_req_addr), .hbm_req_wdata(agi_req_wdata), .hbm_req_wmask(agi_req_wmask),

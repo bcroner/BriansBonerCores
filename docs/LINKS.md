@@ -81,6 +81,13 @@ with the error bit.
 
 ## Verification
 
+`make link` puts two die ports and a link under random traffic both ways, at
+link latencies 1, 8 and 30: pushes and pulls of any length, doorbells, window
+accesses during DMAs, and addresses the peer does not have, with memories and
+registers that answer at random times. The memory is compared byte for byte
+when each DMA reports done. It also takes the link down in the middle of a DMA.
+With a memory that answers at once a push runs at 25 to 31 bytes per cycle.
+
 `make pkg-test` lints the package and runs `sw/pkg_test.c` on the CPU die against
 `sw/pkg_agi.c` on the AGI die, with 2 cores each and a 2 × 2 BriansArch tile:
 
