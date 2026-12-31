@@ -22,7 +22,7 @@
 #define BONER_HBM_CTRL          BREG(0x78)
 #define BONER_HBM_STATUS        BREG(0x7C)
 
-// Hardware CDCL Decision-Stack & 4,096-Var Clause Engine (0x80..0x9C)
+// Hardware CDCL Decision-Stack & 4,096-Var Clause Engine (0x80..0xA8)
 #define BONER_CDCL_CFG          BREG(0x80)
 #define BONER_CDCL_BASE_ADDR    BREG(0x84)
 #define BONER_CDCL_CTRL         BREG(0x88)
@@ -31,10 +31,14 @@
 #define BONER_CDCL_CONFLICTS    BREG(0x94)
 #define BONER_CDCL_CLAUSE_IDX   BREG(0x98)
 #define BONER_CDCL_CLAUSE_DATA  BREG(0x9C)
+#define BONER_CDCL_MODEL_IDX    BREG(0xA0)   // variables 32i..32i+31
+#define BONER_CDCL_MODEL_TRUE   BREG(0xA4)
+#define BONER_CDCL_MODEL_FALSE  BREG(0xA8)
 
 #define BONER_CDCL_STAT_BUSY    0x1U
 #define BONER_CDCL_STAT_SAT     0x2U
 #define BONER_CDCL_STAT_UNSAT   0x4U
+#define BONER_CDCL_STAT_OVF     0x8U         // out of decision levels, no answer
 
 static inline uint32_t boner_pack_2sat_edge(uint8_t src_v, int src_t, uint8_t dst_v, int dst_t) {
     return (uint32_t)src_v | (src_t ? 0x100U : 0U) | ((uint32_t)dst_v << 16) | (dst_t ? 0x1000000U : 0U);
@@ -68,8 +72,14 @@ static inline uint32_t boner_cdcl_solve(uint16_t num_vars, uint16_t num_beats, u
     uint32_t st;
     do {
         st = *BONER_CDCL_STATUS;
-    } while ((st & (BONER_CDCL_STAT_SAT | BONER_CDCL_STAT_UNSAT)) == 0U);
+    } while ((st & (BONER_CDCL_STAT_SAT | BONER_CDCL_STAT_UNSAT | BONER_CDCL_STAT_OVF)) == 0U);
     return st;
+}
+
+// After SAT: the value of variable v in the model.
+static inline int boner_cdcl_value(uint16_t v) {
+    *BONER_CDCL_MODEL_IDX = (uint32_t)(v & 0xFFFU) >> 5;
+    return (int)((*BONER_CDCL_MODEL_TRUE >> (v & 31U)) & 1U);
 }
 
 static inline void boner_cdcl_stop(void) {

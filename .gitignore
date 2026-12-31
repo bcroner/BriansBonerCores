@@ -1,5 +1,5 @@
 obj_dir/
+obj_*/
 build/
 *.log
-obj_cpu/
-obj_linux/
+!linux/boot.log

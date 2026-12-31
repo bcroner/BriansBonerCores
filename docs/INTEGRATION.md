@@ -1,4 +1,4 @@
-# `BriansChip` / `BriansOmnibus` SoC Integration Guide (`v1.9.0`)
+# `BriansChip` / `BriansOmnibus` SoC Integration Guide
 
 This guide specifies how to integrate **`BriansBonerCores`** (`boner_omnibus_mmio` for single-cluster AXI4-Lite control and `boner_soc_256` for 256-core `chops = 8` multi-cluster scaling) into `BriansChip` and `BriansOmnibus`.
 
@@ -68,6 +68,24 @@ boner_soc_256 #(.NUM_CLUSTERS(64)) u_bbc_256 (
 | `0x58` | `DMA_CTRL` | WO | `[0]` `dma_start` strobe |
 | `0x5C` | `DMA_STATUS` | R/W1C | `[0]` `dma_busy`, `[1]` `dma_done_sticky` (W1C), `[15:11]` `last_vreg`, `[31:16]` `edges_streamed` |
 | `0x60..0x64` | `DMA_SRAM_PORT` | WO | `0x60` word index `[7:0]`, `0x64` auto-incrementing 32-bit edge write |
+| `0x70..0x74` | `LAST_VREG_W0..1` | RO | Low 64 bits of the last vector register the DMA wrote |
+| `0x80` | `CDCL_CFG` | R/W | `[11:0]` `num_vars`, the highest variable number used (2 to 4,095; 0 and 1 are reserved), `[27:16]` clause beats (512-bit lines, 16 edges each) |
+| `0x84` | `CDCL_BASE_ADDR` | R/W | `[27:0]` line address of the first clause beat |
+| `0x88` | `CDCL_CTRL` | R/W | `[0]` 1 starts the CDCL solve, 0 stops it |
+| `0x8C` | `CDCL_STATUS` | RO | `[0]` busy, `[1]` SAT found, `[2]` UNSAT proven, `[3]` out of decision levels (no answer), `[31:16]` conflicts (low 16 bits) |
+| `0x90` | `CDCL_DECISIONS` | RO | decisions made |
+| `0x94` | `CDCL_CONFLICTS` | RO | conflicts (each one a hardware backjump) |
+| `0x98..0x9C` | `CDCL_CLAUSE_PORT` | WO | `0x98` word index `[11:0]` into the 64-line clause RAM, `0x9C` auto-incrementing 32-bit edge write |
+| `0xA0` | `CDCL_MODEL_IDX` | R/W | `[6:0]` which 32 variables `0xA4` and `0xA8` show: `32i .. 32i+31` |
+| `0xA4` | `CDCL_MODEL_TRUE` | RO | after SAT, a bit per variable that is true in the model |
+| `0xA8` | `CDCL_MODEL_FALSE` | RO | the same for the variables that are false |
+
+The solver tries every variable true and then false, and backtracks one level
+at a time. It learns no clauses, so it is exact but takes exponential time on
+hard formulas. Its decision stack has a level for every variable, so a search
+always ends in SAT or UNSAT here; bit 3 of `CDCL_STATUS` can be set only when
+`boner_cdcl_dispatcher` is built with a smaller `MAX_DEPTH`. `make cdcl-fuzz`
+checks its answers, and the models it reports, against brute force.
 
 ## 3. Bare-Metal `BriansChip` Firmware Example (`include/BriansBonerMMIO.hpp`)
 

@@ -32,7 +32,8 @@ module agi_die
     parameter int unsigned G_VCAP    = 65536,
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,      // 64 GB
-    localparam int unsigned M        = 1 + RZN_LANES + 1,
+    parameter int unsigned NLINK     = 3,         // package links to the other dies
+    localparam int unsigned M        = 1 + RZN_LANES + 1 + 1,  // CPU, RZN lanes, graph, link port
     localparam int unsigned TW       = $clog2(M),
     localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))
 )(
@@ -59,6 +60,19 @@ module agi_die
     output logic [7:0]              uart_tx_data,
     output logic                    exit_valid,
     output logic [63:0]             exit_code,
+    // this die's end of each package link (die_link.sv joins two of these)
+    output logic [NLINK-1:0]        lk_tx_valid,
+    input  logic [NLINK-1:0]        lk_tx_ready,
+    output logic [NLINK-1:0]        lk_tx_doorbell,
+    output logic [NLINK-1:0][63:0]  lk_tx_addr,
+    output logic [NLINK-1:0][511:0] lk_tx_data,
+    output logic [NLINK-1:0][63:0]  lk_tx_mask,
+    input  logic [NLINK-1:0]        lk_rx_valid,
+    output logic [NLINK-1:0]        lk_rx_ready,
+    input  logic [NLINK-1:0]        lk_rx_doorbell,
+    input  logic [NLINK-1:0][63:0]  lk_rx_addr,
+    input  logic [NLINK-1:0][511:0] lk_rx_data,
+    input  logic [NLINK-1:0][63:0]  lk_rx_mask,
     // telemetry
     output logic [NUM_CORES-1:0]    core_stall,
     output logic [63:0]             minstret [NUM_CORES]
@@ -74,7 +88,7 @@ module agi_die
     logic                inval_valid;
     logic [63:0]         inval_addr;
 
-    logic [NUM_CORES-1:0] msip, mtip, meip, p_meip, p_seip;
+    logic [NUM_CORES-1:0] msip, mtip, meip, p_meip, p_seip, link_irq;
     logic [63:0]          mtime;
     logic [DECODE_WIDTH-1:0] commit_valid [NUM_CORES];
     cpu_cluster #(.NUM_CORES(NUM_CORES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_cpu (
@@ -83,7 +97,7 @@ module agi_die
         .wdata_o(m_wdata[0]), .wmask_o(m_wmask[0]),
         .gnt_i(m_gnt[0]), .rdata_i(m_rdata[0]), .rline_i(m_rline[0]),
         .inval_valid_i(inval_valid), .inval_addr_i(inval_addr),
-        .irq_msip_i(msip), .irq_mtip_i(mtip), .irq_meip_i(meip | p_meip), .irq_seip_i(p_seip),
+        .irq_msip_i(msip), .irq_mtip_i(mtip), .irq_meip_i(meip | p_meip | link_irq), .irq_seip_i(p_seip),
         .mtime_i(mtime),
         .core_stall_o(core_stall), .commit_valid_o(commit_valid), .minstret_o(minstret)
     );
@@ -93,13 +107,31 @@ module agi_die
     logic        gm_req, gm_we, gm_ack;
     logic [63:0] gm_addr, gm_wdata, gm_rdata;
     logic [7:0]  gm_wmask;
+    logic        am_req, am_we, am_ack;
+    logic [63:0] am_addr, am_wdata, am_rdata;
+    logic [7:0]  am_wmask;
+    die_port #(.NLINK(NLINK), .NUM_HARTS(NUM_CORES), .DIE_ID(1), .REGS(64'h3000_0000),
+               .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_port (
+        .clk(clk), .rst_n(rst_sync_n),
+        .cfg_req(am_req), .cfg_we(am_we), .cfg_addr(am_addr), .cfg_wdata(am_wdata),
+        .cfg_ack(am_ack), .cfg_rdata(am_rdata),
+        .tx_valid(lk_tx_valid), .tx_ready(lk_tx_ready), .tx_doorbell(lk_tx_doorbell),
+        .tx_addr(lk_tx_addr), .tx_data(lk_tx_data), .tx_mask(lk_tx_mask),
+        .rx_valid(lk_rx_valid), .rx_ready(lk_rx_ready), .rx_doorbell(lk_rx_doorbell),
+        .rx_addr(lk_rx_addr), .rx_data(lk_rx_data), .rx_mask(lk_rx_mask),
+        .m_req(m_req[M-1]), .m_we(m_we[M-1]), .m_line(m_line[M-1]), .m_addr(m_addr[M-1]),
+        .m_wdata(m_wdata[M-1]), .m_wmask(m_wmask[M-1]), .m_gnt(m_gnt[M-1]), .m_rline(m_rline[M-1]),
+        .irq(link_irq)
+    );
+    assign m_wline[M-1] = '0;
+    assign m_lmask[M-1] = '0;
     agi_ctrl #(.NUM_HARTS(NUM_CORES), .LANES(RZN_LANES), .MAXN(RZN_MAXN), .NB(RZN_NB), .VCAP(G_VCAP)) u_ctrl (
         .clk(clk), .rst_n(rst_sync_n),
         .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
         .gm_ack(gm_ack), .gm_rdata(gm_rdata),
-        .l_req(m_req[M-1:1]), .l_we(m_we[M-1:1]), .l_line(m_line[M-1:1]), .l_addr(m_addr[M-1:1]),
-        .l_wdata(m_wdata[M-1:1]), .l_wmask(m_wmask[M-1:1]), .l_wline(m_wline[M-1:1]), .l_lmask(m_lmask[M-1:1]),
-        .l_gnt(m_gnt[M-1:1]), .l_rdata(m_rdata[M-1:1]), .l_rline(m_rline[M-1:1]),
+        .l_req(m_req[M-2:1]), .l_we(m_we[M-2:1]), .l_line(m_line[M-2:1]), .l_addr(m_addr[M-2:1]),
+        .l_wdata(m_wdata[M-2:1]), .l_wmask(m_wmask[M-2:1]), .l_wline(m_wline[M-2:1]), .l_lmask(m_lmask[M-2:1]),
+        .l_gnt(m_gnt[M-2:1]), .l_rdata(m_rdata[M-2:1]), .l_rline(m_rline[M-2:1]),
         .irq_meip(meip)
     );
 
@@ -148,17 +180,19 @@ module agi_die
 
     // ---------------- devices ----------------
     chip_periph #(.NUM_HARTS(NUM_CORES), .RAM_BASE(RAM_BASE), .GPU_REGS(64'h2000_0000), .GPU_WIN(64'h0),
-                  .GPU_WIN_BYTES(64'h0)) u_periph (
+                  .GPU_WIN_BYTES(64'h0), .ACC_REGS(64'h3000_0000)) u_periph (
         .clk(clk), .rst_n(rst_sync_n),
         .io_req(io_req), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
         .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline),
         .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
         .gm_ack(gm_ack), .gm_rdata(gm_rdata),
+        .am_req(am_req), .am_we(am_we), .am_addr(am_addr), .am_wdata(am_wdata), .am_wmask(am_wmask),
+        .am_ack(am_ack), .am_rdata(am_rdata),     // the package link port
         .irq_msip(msip), .irq_mtip(mtip), .irq_meip(p_meip), .irq_seip(p_seip),
         .ext_irq_i(32'd0), .mtime_o(mtime),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
         .exit_valid(exit_valid), .exit_code(exit_code)
     );
 
-    wire unused_ok = &{1'b0, commit_valid[0]};
+    wire unused_ok = &{1'b0, commit_valid[0], m_rdata[M-1], am_wmask};
 endmodule : agi_die

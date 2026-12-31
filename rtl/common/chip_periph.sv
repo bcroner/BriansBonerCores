@@ -14,6 +14,9 @@
 //                status (byte 5: transmitter always empty, nothing received)
 //   0x2000_0000  GPU controller registers  } forwarded to gpu_ctrl
 //   GPU_WIN      GPU group windows         }
+//   ACC_REGS     a second 64 KB accelerator window, forwarded to am_*
+//                (the package link port, die_port.sv); set ACC_REGS to 0 on a
+//                die that has none
 // Anything else reads 0 and ignores writes.
 module chip_periph #(
     parameter int unsigned NUM_HARTS = 4,
@@ -21,6 +24,7 @@ module chip_periph #(
     parameter logic [63:0] GPU_REGS  = 64'h2000_0000,
     parameter logic [63:0] GPU_WIN   = 64'h100_0000_0000,
     parameter logic [63:0] GPU_WIN_BYTES = 64'h100_0000_0000,
+    parameter logic [63:0] ACC_REGS  = 64'h0,
     parameter int unsigned NSRC      = 32
 )(
     input  logic                 clk,
@@ -44,6 +48,14 @@ module chip_periph #(
     output logic [7:0]           gm_wmask,
     input  logic                 gm_ack,
     input  logic [63:0]          gm_rdata,
+    // to the second accelerator (the package link port)
+    output logic                 am_req,
+    output logic                 am_we,
+    output logic [63:0]          am_addr,
+    output logic [63:0]          am_wdata,
+    output logic [7:0]           am_wmask,
+    input  logic                 am_ack,
+    input  logic [63:0]          am_rdata,
     // interrupts
     output logic [NUM_HARTS-1:0] irq_msip,
     output logic [NUM_HARTS-1:0] irq_mtip,
@@ -108,13 +120,20 @@ module chip_periph #(
     wire  is_gpu = (io_addr >= GPU_REGS && io_addr < GPU_REGS + 64'h1_0000) || in_win;
     wire  [63:0] coff = io_addr - CLINT;
 
+    wire  is_acc = ACC_REGS != 64'd0 && io_addr >= ACC_REGS && io_addr < ACC_REGS + 64'h1_0000;
+
     assign io_busy  = 1'b0;
+    assign am_req   = io_req && is_acc;
+    assign am_we    = io_we;
+    assign am_addr  = io_addr;
+    assign am_wdata = io_wdata;
+    assign am_wmask = io_wmask;
     assign gm_req   = io_req && is_gpu;
     assign gm_we    = io_we;
     assign gm_addr  = io_addr;
     assign gm_wdata = io_wdata;
     assign gm_wmask = io_wmask;
-    assign io_ack   = io_req && (!is_gpu || gm_ack);
+    assign io_ack   = io_req && (!is_gpu || gm_ack) && (!is_acc || am_ack);
 
     always_comb begin
         io_rline = '0;
@@ -138,6 +157,8 @@ module chip_periph #(
             io_rdata = plic_rdata;
         end else if (is_gpu) begin
             io_rdata = gm_rdata;
+        end else if (is_acc) begin
+            io_rdata = am_rdata;
         end
     end
 
@@ -163,7 +184,7 @@ module chip_periph #(
             mtime         <= mtime + 64'd1;
             uart_tx_valid <= 1'b0;
             exit_valid    <= 1'b0;
-            if (io_req && io_we && !is_gpu && !io_line) begin
+            if (io_req && io_we && !is_gpu && !is_acc && !io_line) begin
                 if (io_addr >= CLINT && io_addr < CLINT + 64'h1_0000) begin
                     if (coff < 64'h4000) begin
                         for (int h = 0; h < int'(NUM_HARTS); h++)

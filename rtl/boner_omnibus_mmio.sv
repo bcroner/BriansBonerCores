@@ -86,12 +86,14 @@ module boner_omnibus_mmio (
         .core_r10_flat(core_r10_flat), .core_halted(core_halted)
     );
 
-    // ---------------- Hardware CDCL Decision-Stack & 4K Clause Engine (0x80..0x9C) ----------------
+    // ---------------- Hardware CDCL Decision-Stack & 4K Clause Engine (0x80..0xA8) ----------------
     logic [11:0]  cdcl_num_vars, cdcl_clause_widx;
     logic [15:0]  cdcl_num_beats;
     logic [27:0]  cdcl_base_addr;
     logic         cdcl_solve_start;
-    logic         cdcl_solve_busy, cdcl_sat_found, cdcl_unsat_proven;
+    logic         cdcl_solve_busy, cdcl_sat_found, cdcl_unsat_proven, cdcl_overflow;
+    logic [6:0]   cdcl_model_idx;            // {bank[3:0], word[2:0]}: variables 32i..32i+31
+    logic [255:0] cdcl_asg_trues, cdcl_asg_falses;
     logic [31:0]  cdcl_conflict_count, cdcl_decision_count;
 
     logic [511:0] cdcl_clause_ram [0:63];
@@ -113,7 +115,7 @@ module boner_omnibus_mmio (
 
     boner_cdcl_hbm_top #(
         .CAW(28),
-        .MAX_DEPTH(64)
+        .MAX_DEPTH(4096)            // a level per variable: no search can run out
     ) u_cdcl_top (
         .clk              (aclk),
         .rst_n            (aresetn & soft_rst_n),
@@ -126,6 +128,10 @@ module boner_omnibus_mmio (
         .unsat_proven     (cdcl_unsat_proven),
         .conflict_count   (cdcl_conflict_count),
         .decision_count   (cdcl_decision_count),
+        .search_overflow  (cdcl_overflow),
+        .asg_rd_bank      (cdcl_model_idx[6:3]),
+        .asg_trues        (cdcl_asg_trues),
+        .asg_falses       (cdcl_asg_falses),
         .hbm_req_valid    (cdcl_hbm_req_valid),
         .hbm_req_ready    (1'b1),
         .hbm_req_addr     (cdcl_hbm_req_addr),
@@ -145,6 +151,7 @@ module boner_omnibus_mmio (
             dma_done_sticky <= 1'b0; last_vreg_idx <= 5'd0; last_vreg_data <= 256'd0;
             cdcl_num_vars <= 12'd2; cdcl_num_beats <= 16'd1; cdcl_base_addr <= 28'd0;
             cdcl_solve_start <= 1'b0; cdcl_clause_widx <= 12'd0;
+            cdcl_model_idx <= 7'd0;
             s_axi_bvalid <= 1'b0;
         end else begin
             host_l1_we_pulse <= 1'b0; dma_start_pulse <= 1'b0;
@@ -175,6 +182,7 @@ module boner_omnibus_mmio (
                         cdcl_clause_ram[cdcl_clause_widx[9:4]][cdcl_clause_widx[3:0]*32 +: 32] <= s_axi_wdata;
                         cdcl_clause_widx <= cdcl_clause_widx + 12'd1;
                     end
+                    8'hA0: cdcl_model_idx <= s_axi_wdata[6:0];
                     default: ;
                 endcase
             end
@@ -193,16 +201,20 @@ module boner_omnibus_mmio (
                     8'h00: s_axi_rdata <= {20'd0, irq_reg, 7'd0, soft_rst_n};
                     8'h04: s_axi_rdata <= {20'd0, l1_req_grant, 3'd0, snoop_sticky, core_halted};
                     8'h08: s_axi_rdata <= last_snoop_addr[31:0];
-                    8'h10: s_axi_rdata <= core_r10_flat[31:0];
+                    8'h10, 8'h14, 8'h18, 8'h1C, 8'h20, 8'h24, 8'h28, 8'h2C:
+                           s_axi_rdata <= core_r10_flat[32 * 32'({~s_axi_araddr[4], s_axi_araddr[3:2]}) +: 32];
                     8'h5C: s_axi_rdata <= {edges_streamed, 9'd0, last_vreg_idx, dma_done_sticky, dma_busy};
                     8'h70: s_axi_rdata <= last_vreg_data[31:0];
                     8'h74: s_axi_rdata <= last_vreg_data[63:32];
                     8'h80: s_axi_rdata <= {4'd0, cdcl_num_beats[11:0], 4'd0, cdcl_num_vars};
                     8'h84: s_axi_rdata <= {4'd0, cdcl_base_addr};
                     8'h88: s_axi_rdata <= {31'd0, cdcl_solve_start};
-                    8'h8C: s_axi_rdata <= {cdcl_conflict_count[15:0], 13'd0, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
+                    8'h8C: s_axi_rdata <= {cdcl_conflict_count[15:0], 12'd0, cdcl_overflow, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
                     8'h90: s_axi_rdata <= cdcl_decision_count;
                     8'h94: s_axi_rdata <= cdcl_conflict_count;
+                    8'hA0: s_axi_rdata <= {25'd0, cdcl_model_idx};
+                    8'hA4: s_axi_rdata <= cdcl_asg_trues[32 * 32'(cdcl_model_idx[2:0]) +: 32];
+                    8'hA8: s_axi_rdata <= cdcl_asg_falses[32 * 32'(cdcl_model_idx[2:0]) +: 32];
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end

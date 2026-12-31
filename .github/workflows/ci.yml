@@ -1,4 +1,4 @@
-name: BriansBonerCores RTL & C++20 Cosim CI
+name: BriansBonerCores CI
 
 on:
   push:
@@ -6,25 +6,54 @@ on:
   pull_request:
     branches: [ main ]
 
+env:
+  TOOLS: cmake g++ verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf
+
 jobs:
-  build-and-verify:
-    runs-on: ubuntu-latest
+  boner:
+    name: C++ model and BonerCore accelerator
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Build Tools & Verilator
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ verilator
-      - name: Build & Run C++20 Scheduler & Semiprime Factorizer
-        run: |
-          make sim
-          ./build/factor_semiprime
-          ./build/tb_driver
-      - name: Run Single-Core RTL vs C++20 Lockstep Cosimulation
-        run: make cosim
-      - name: Run 4-Core Coherent Cluster Arbitration & Snoop Verification
-        run: make cluster
-      - name: Run BriansOmnibus AXI4-Lite Host MMIO Verification
-        run: make mmio
-      - name: Run getfactors 2SAT Clause-Table DMA Verification
-        run: make dma
-      - name: Run 256-Core Hierarchical SoC (chops=8) Verification
-        run: make soc256
+      - run: sudo apt-get update && sudo apt-get install -y $TOOLS
+      - run: make sim
+      - run: make boner-test
+
+  agi-die:
+    name: BriansAGIOptimizer die
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $TOOLS
+      - run: make agi-test
+      - run: make agi-lint-full
+
+  cpu-die:
+    name: BriansRISCV-256 CPU die
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $TOOLS
+      - run: make cpu-test
+      - run: make cpu-lint-full
+
+  package:
+    name: Package, four dies and six links
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $TOOLS
+      - run: make package-test
+
+  linux:
+    name: Linux 6.6 boot on the CPU die RTL
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y $TOOLS gcc-riscv64-linux-gnu device-tree-compiler flex bison bc
+      - run: make linux-boot
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-boot-log
+          path: build/linux/boot.log

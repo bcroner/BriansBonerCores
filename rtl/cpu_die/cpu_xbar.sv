@@ -31,7 +31,7 @@
 //   * an accepted store or AMO to a reserved line clears the reservation; any
 //     SC clears its own master's.
 module cpu_xbar #(
-    parameter int unsigned M         = 256,        // masters (1 or a power of 2)
+    parameter int unsigned M         = 256,        // masters (any number)
     parameter int unsigned NS        = 128,        // L3 slices (power of 2)
     parameter int unsigned K         = 8,          // store snoop lanes
     parameter int unsigned QD        = 8,          // queue depth per slice
@@ -89,6 +89,13 @@ module cpu_xbar #(
     input  logic [63:0]           io_rdata,
     input  logic [511:0]          io_rline
 );
+    // round robin over the masters: (a + i) mod M, for a and i below M
+    function automatic logic [TW-1:0] mwrap(input logic [TW-1:0] a, input int unsigned i);
+        logic [31:0] s;
+        s = 32'(a) + i;
+        return TW'((s >= M) ? s - M : s);
+    endfunction
+
     // ---------------- targets ----------------
     logic [M-1:0]         inflight;
     logic [M-1:0][2:0]    wsel;
@@ -128,7 +135,7 @@ module cpu_xbar #(
             win[s]     = rr[s];
             for (int i = int'(M) - 1; i >= 0; i--) begin
                 logic [TW-1:0] m;
-                m = TW'(32'(rr[s]) + 32'(i));
+                m = mwrap(rr[s], i);
                 if (elig_h[m] && 32'(tgt_ch[m]) == 32'(s)) begin
                     win_any[s] = 1'b1;
                     win[s]     = m;
@@ -209,7 +216,7 @@ module cpu_xbar #(
         io_sel = io_rr;
         for (int i = int'(M) - 1; i >= 0; i--) begin
             logic [TW-1:0] m;
-            m = TW'(32'(io_rr) + 32'(i));
+            m = mwrap(io_rr, i);
             if (elig_io[m]) begin
                 io_any = 1'b1;
                 io_sel = m;
@@ -260,14 +267,14 @@ module cpu_xbar #(
             end
             for (int s = 0; s < int'(NS); s++)
                 if (acc[s]) begin
-                    rr[s] <= (M > 1) ? win[s] + 1'b1 : '0;
+                    rr[s] <= mwrap(win[s], 1);
                     if (!st[win[s]]) begin       // reads, LR, AMOs wait for the slice
                         inflight[win[s]] <= 1'b1;
                         wsel[win[s]]     <= m_addr[win[s]][5:3];
                     end
                 end
             if (io_any) begin
-                io_rr            <= (M > 1) ? io_sel + 1'b1 : '0;
+                io_rr            <= mwrap(io_sel, 1);
                 inflight[io_sel] <= 1'b1;
                 io_req_r         <= 1'b1;
                 io_tag           <= io_sel;
