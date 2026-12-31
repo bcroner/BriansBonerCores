@@ -81,7 +81,12 @@ with the error bit.
 
 ## Verification
 
-`make pkg-test` lints the package and runs `sw/pkg_test.c` on the CPU die against
+`make link` runs random traffic between two link ports: about 7,300 DMAs of
+random length and direction from both ends at once, with window reads and
+doorbells among them and random memory delays, over links of 1, 8 and 20 cycles.
+After every DMA the whole destination area is compared with a model.
+
+`make pkg-test` runs that, lints the package and runs `sw/pkg_test.c` on the CPU die against
 `sw/pkg_agi.c` on the AGI die, with 2 cores each and a 2 × 2 BriansArch tile:
 
 | Part | What must hold |

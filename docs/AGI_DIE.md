@@ -88,6 +88,8 @@ size), then the path walked back and written to memory. It reports found, path
 length and states visited, and flags overflow when the map would be more than
 half full (the CPU then runs that search in software).
 
+The package link port's registers are at 0x3000_0000 (`docs/PACKAGE.md`).
+
 ## Register map (base 0x2000_0000)
 
 | Offset | Name | |

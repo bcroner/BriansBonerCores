@@ -73,6 +73,7 @@ without CDCL.
 | `hello`, `smp_demo`, `coh_test`, `amo_test`, `priv_test` | CPU die, 8 harts | pass |
 | `hello`, `smp_demo`, `rzn_test`, `kb_test` | AGI die, 4 harts | pass; RZN engine bit-exact with RZNAI_AGI, graph engine with `executeBFS` |
 | DMA, doorbells, windows, interrupts, errors; RZN, CDCL and NAND work driven from the CPU die | package, all four dies | pass; results equal C models bit for bit |
+| links: random DMA, window reads and doorbells both ways at once, checked against a model | 1, 8 and 20 cycle links | pass |
 | SMP Linux 6.6, BusyBox shell, power-off | CPU die, 2 cores | pass; see `docs/LINUX.md` and `linux/boot.log` |
 | lint, every warning on | both dies and the package, small and full size | clean |
 | BonerCore cosim, cluster, MMIO, DMA, CDCL (SAT and UNSAT), 4K streamer | | pass |
