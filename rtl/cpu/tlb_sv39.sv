@@ -34,6 +34,12 @@ module tlb_sv39 #(
     output logic [43:0] b_ppn_o,
     output logic [7:0]  b_perm_o,
 
+    // port for early load addresses (hints: a miss is simply a miss)
+    input  logic [63:0] d_va_i,
+    output logic        d_hit_o,
+    output logic [43:0] d_ppn_o,
+    output logic [7:0]  d_perm_o,
+
     // fill from the page-table walker
     input  logic        fill_i,
     input  logic [63:0] fill_va_i,
@@ -77,6 +83,9 @@ module tlb_sv39 #(
         c_hit_o  = 1'b0;
         c_ppn_o  = '0;
         c_perm_o = '0;
+        d_hit_o  = 1'b0;
+        d_ppn_o  = '0;
+        d_perm_o = '0;
         for (int unsigned e = 0; e < NUM_ENTRIES; e++) begin
             if (!a_hit_o && match(e, a_va_i)) begin
                 a_hit_o  = 1'b1;
@@ -87,6 +96,11 @@ module tlb_sv39 #(
                 c_hit_o  = 1'b1;
                 c_ppn_o  = page(e, c_va_i);
                 c_perm_o = perm[e];
+            end
+            if (!d_hit_o && match(e, d_va_i)) begin
+                d_hit_o  = 1'b1;
+                d_ppn_o  = page(e, d_va_i);
+                d_perm_o = perm[e];
             end
             if (!b_hit_o && match(e, b_va_i)) begin
                 b_hit_o  = 1'b1;

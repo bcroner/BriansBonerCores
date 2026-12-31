@@ -15,7 +15,8 @@ package die_link_pkg;
         LK_MEM_RD = 3'd1,     // read a line
         LK_REG_WR = 3'd2,     // write 8 bytes of the peer's accelerator registers (posted)
         LK_REG_RD = 3'd3,     // read 8 bytes of them
-        LK_MSG    = 3'd4      // doorbell with a 64-bit payload (posted)
+        LK_MSG    = 3'd4,     // doorbell with a 64-bit payload (posted)
+        LK_FLUSH  = 3'd5      // answered once every earlier write is in memory; err: one was refused
     } lk_op_e;
 
     typedef struct packed {

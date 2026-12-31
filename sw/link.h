@@ -7,6 +7,14 @@ enum { DIE_CPU = 0, DIE_AGI = 1, DIE_SC = 2, DIE_ARCH = 3 };
 #define LINK_INFO      LREG(0x000)
 #define LINK_PEND      LREG(0x008)
 #define LINK_IRQ_EN    LREG(0x010)
+#define LINK_REG_PEERS LREG(0x018)
+#define LINK_FAULT_ADDR LREG(0x060)
+#define LINK_FAULT_INFO LREG(0x068)
+#define LINK_REGION(i, w) LREG(0x200 + 32 * (i) + 8 * (w))    // w: 0 base, 1 limit, 2 permissions
+#define REGION_R       1
+#define REGION_W       2
+#define REGION_DIE(d)  (0x10 << (d))
+#define REGION_LOCK    0x100
 #define LINK_BELL(d)   LREG(0x020 + 8 * (d))
 #define LINK_MBOX(d)   LREG(0x040 + 8 * (d))
 #define LINK_DMA_SRC   LREG(0x100)
@@ -23,6 +31,13 @@ enum { DIE_CPU = 0, DIE_AGI = 1, DIE_SC = 2, DIE_ARCH = 3 };
 #define DMA_PUSH 0
 #define DMA_PULL 1
 
+// opens [base, limit) of this die's memory; whole lines
+static inline void link_open(int i, uint64_t base, uint64_t limit, uint64_t perm) {
+    *LINK_REGION(i, 2) = 0;
+    *LINK_REGION(i, 0) = base;
+    *LINK_REGION(i, 1) = limit;
+    *LINK_REGION(i, 2) = perm;
+}
 // returns 0, or 1 on an error; clears the DMA's pending bits
 static inline int link_dma(int dir, int die, uint64_t src, uint64_t dst, uint32_t len) {
     *LINK_DMA_SRC = src;

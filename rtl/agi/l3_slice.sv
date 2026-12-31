@@ -38,6 +38,7 @@ module l3_slice #(
     input  logic [5:0]      in_amo,       // {atomic, funct5}; in_we is 1
     // answers to the fabric
     output logic            out_rsp_valid,
+    input  logic            out_rsp_ready,
     output logic [TW-1:0]   out_rsp_tag,
     output logic [511:0]    out_rsp_rdata,
     // the HBM pseudo-channel
@@ -178,7 +179,7 @@ module l3_slice #(
             vway <= '0; line <= '0;
             out_rsp_valid <= 1'b0; out_rsp_tag <= '0; out_rsp_rdata <= '0;
         end else begin
-            out_rsp_valid <= 1'b0;
+            if (out_rsp_ready) out_rsp_valid <= 1'b0;
             case (st)
                 IDLE: if (in_valid) begin
                     r_we <= in_we; r_addr <= in_addr; r_wdata <= in_wdata; r_wmask <= in_wmask; r_tag <= in_tag;
@@ -207,7 +208,7 @@ module l3_slice #(
                     line <= hbm_rsp_rdata;
                     st   <= DONE;
                 end
-                DONE: begin
+                DONE: if (!out_rsp_valid || out_rsp_ready) begin     // the last answer has gone
                     tag_mem[fslot]  <= r_tg;
                     data_mem[fslot] <= r_we ? merged : line;
                     valid[fslot]    <= 1'b1;
