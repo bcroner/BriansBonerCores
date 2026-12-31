@@ -36,7 +36,7 @@
 module l2_cache #(
     parameter int unsigned SETS      = 2048,     // 2048 x 8 x 64 B = 1 MiB
     parameter int unsigned WAYS      = 8,
-    parameter int unsigned NMSHR     = 8,
+    parameter int unsigned NMSHR     = 16,
     parameter int unsigned PFQ       = 8,        // prefetches waiting for a lookup
     parameter int unsigned SNOOP_K   = 1,
     parameter int unsigned IDB       = 6,        // width of a split read's id on the bus

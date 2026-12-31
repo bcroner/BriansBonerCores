@@ -1,7 +1,7 @@
 // BriansRISCV-256: the CPU die of a BriansBonerCores package.
 //
 //   Cores    NUM_CORES BriansRISCV tiles (10-wide out-of-order RV64GC core with M/S/U and Sv39,
-//            32 KB L1I, 8 KB L1D, private 1 MiB L2 with 8 misses in flight:
+//            32 KB L1I, 8 KB L1D, private 1 MiB L2 with 16 misses in flight:
 //            l2_cache.sv), each with its own port to the crossbar
 //   Coherence write-through L1Ds kept coherent by store broadcast: up to
 //            SNOOP_K stores per cycle are accepted die-wide and every tile sees
@@ -35,7 +35,7 @@ module cpu_die
     parameter int unsigned SNOOP_K   = 8,
     parameter int unsigned L2_SETS   = 2048,      // private L2 of each core; x L2_WAYS x 64 B = 1 MiB; 0: none
     parameter int unsigned L2_WAYS   = 8,
-    parameter int unsigned L2_NMSHR  = 8,         // misses each core can have in flight
+    parameter int unsigned L2_NMSHR  = 16,        // misses each core can have in flight
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,       // 32 GB
     localparam int unsigned M        = NUM_CORES + 1,          // crossbar masters: the tiles, then the link port

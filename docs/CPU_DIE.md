@@ -53,7 +53,8 @@ is the cores' L1 copies:
   lane to every tile, where the L1D merges the bytes into a matching line and
   the L1I drops a matching line.
 - **One ordering point per line.** Memory is interleaved by 64-byte line over
-  the slices, and a slice answers in queue order. A read that reaches the
+  the slices, and a slice performs the requests to one line in queue order
+  (different lines may overtake each other). A read that reaches the
   slice after a store sees the store; a read that was already in flight when
   the store was broadcast is refilled but not installed (the L1 marks it
   poisoned) and the load misses again.
@@ -96,6 +97,8 @@ Parameters: `NUM_CORES` (at most 256), `NCH`, `L3_SETS`,
 | `coh_test` | 8 harts | token ring of 192 turns, 4 lines of false-shared bytes, 192 16-word messages; 0 errors |
 | `coh_test`, memory latency 1, 20, 100, 400 cycles | 8 harts, 2 lanes | 0 errors |
 | `coh_test`, one store lane | 8 harts, 1 lane | 0 errors |
+| `load_test` | 8 harts | loads that run out of order: aliasing stores, four litmus tests without fences, a lock; 0 errors |
+| `make l3-test` | one slice, 3 shapes, 3 seeds | 2.7 million random requests against a reference memory; up to 8 misses in flight |
 | `l2_test` | 8 harts | flags and data between cores under eviction and prefetch pressure; 0 errors |
 | `nvme_test` | hart 0 and the drive model | identify, queues, random reads and writes, INTx, MSI, DMA window; also with 1 beat in 300 damaged (`make cpu-nvme`) |
 | `coh_test` with the snoop disconnected | mutation check | hangs and fails, as it should |
@@ -109,13 +112,13 @@ the time.
 ## What stands between this die and a Threadripper-class part
 
 The cores are RV64GC with supervisor mode, Sv39, PMP and a PLIC
-(`docs/CORE.md`), each with a 1 MiB L2 that keeps 8 misses in flight, and SMP
-Linux boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in
+(`docs/CORE.md`), each with a 1 MiB L2 that keeps 16 misses in flight and loads
+that run out of order, and SMP Linux boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in
 order:
 
-1. **Loads that finish out of order, and L3 slices with several misses in
-   flight.** The L2 fetches ahead, but the core takes its loads one at a time in
-   order, and each L3 slice waits out its own miss before the next request.
+1. **Stores.** They retire one at a time at the ROB head and go out one by one. A
+   store buffer that merges them, and forwarding from it to loads, is the next
+   bottleneck of ordinary code.
 2. **Directory coherence.** With write-back L2s the store broadcast gives way
    to a directory at each L3 slice (MESI), which also removes the limit of
    `SNOOP_K` stores per cycle die-wide.

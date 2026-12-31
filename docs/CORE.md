@@ -59,38 +59,61 @@ length. A 32-bit instruction may run into the next cache line or page: the L1I
 has a second port for its upper half, and both halves are translated and
 checked on their own.
 
-## The private L2 (`l2_cache.sv`, `load_touch.sv`; CPU die)
+## Loads (`load_unit.sv`; CPU die)
 
-Each core has its own 1 MiB, 8-way L2 for instructions and data, with 8 misses
+A load runs as soon as its address is known, up to two per cycle, and its
+value goes to the instructions that wait for it. Up to 64 loads can be done or on
+their way before they retire, and finished ones retire ten per cycle with
+everything else. Stores, atomics and device accesses still run in program
+order at the ROB head.
+
+What makes that safe is one rule: every write performed on the die passes on the
+snoop lanes, and each finished load is compared with them until it retires. If
+its bytes were written, by an older store of this core or by anybody else, the
+ROB performs the load again at the head; if the value changed, everything
+younger starts over. So each load retires with the value it would have got at
+that moment, and memory accesses appear in program order. That is stronger than
+RISC-V asks for, and fences need nothing extra.
+
+Loads wait for an older store that is known to overlap them. Loads that ran
+too early once also wait for older stores whose address is not known yet (a table
+of 1,024 bits, by pc, cleared every 262,144 cycles). There is no store-to-load
+forwarding: the load reads the data after the store has been performed.
+
+A load that is misaligned, outside RAM or not allowed is left to the ROB head,
+which takes the trap or does the device access. Changing SUM, MXR, MPRV or MPP
+now restarts the instructions after it, since loads behind it may have run
+under the old rules. As in every core that runs loads early, loads on a
+mispredicted path leave traces in the caches that a timing side channel can see.
+
+`sw/load_test.c` checks this on 8 cores: loads of all sizes that pass
+overlapping stores, four litmus tests without fences, and data under a lock. With
+the comparison taken out of the RTL it reports thousands of wrong values and
+hundreds of forbidden results.
+
+## The private L2 (`l2_cache.sv`; CPU die)
+
+Each core has its own 1 MiB, 8-way L2 for instructions and data, with 16 misses
 in flight at once. Lookups go on while misses are out, answers come back in
-any order, and a hit takes 2 cycles in the L2.
-
-The core still performs its loads in program order at the head of the ROB, so
-a load on its own could only ever cause one miss. What fills the 8 slots is
-that addresses are known long before: when a load's address is computed, out of
-order, up to 640 instructions ahead, `load_touch.sv` sends it to the L2 as a
-hint. The line is on its way, or there, when the load gets its turn. Hints
-are translated and checked like loads but never fault, and give way to real
-misses. An instruction miss also asks for the next line.
-
-Prefetched data must not make loads look reordered to another core. A line that
-anybody writes while its read is in flight is not kept, and a load that comes
-later asks again.
+any order, and a hit takes 2 cycles in the L2. An instruction miss also asks for
+the next line. A line that anybody writes while its read is in flight is not
+kept, and is not given to a load that came after the write.
 
 `make cpu-bench`, one core, 16 memory channels with 100 cycles of latency,
-cycles per access:
+cycles per access. "In order" is the core before loads ran out of order, with 8
+misses in flight:
 
-| | from memory, no L2 | from memory, with L2 | second pass, no L2 (from the L3) | second pass, with L2 |
-|---|---|---|---|---|
-| 64-bit words in sequence | 16.1 | 3.3 | 3.5 | 3.3 |
-| one word per line | 108 | 44 | 7.0 | 5.0 |
-| read, add, write back | 18.1 | 5.3 | 5.5 | 5.3 |
-| random, address computed | 71 | 29 | 6.8 | 5.0 |
-| pointer chase (starts in the L3) | 10.0 | 12.0 | 10.0 | 8.0 |
+| | from memory: no L2 | L2, in order | **now** | second pass: no L2 (from the L3) | L2, in order | **now** |
+|---|---|---|---|---|---|---|
+| 64-bit words in sequence | 16.1 | 3.3 | **1.9** | 3.4 | 3.3 | **1.0** |
+| one word per line | 108 | 44 | **8.2** | 6.0 | 5.0 | **1.0** |
+| read, add, write back | 18.1 | 5.3 | **3.7** | 5.4 | 5.3 | **2.0** |
+| random, address computed | 70 | 29 | **5.8** | 5.8 | 5.0 | **5.0** |
+| pointer chase (starts in the L3) | 9.0 | 12.0 | **11.0** | 9.0 | 8.0 | **8.0** |
 
-The pointer chase shows the price: a load that has to go to the L3 pays for the
-L2 lookup, 2 cycles here. With one core the L3 is close and idle; the L2's
-second job, keeping 256 cores off the crossbar, does not show in this test.
+A pointer chase cannot overlap its loads, so it gains nothing; coming from the
+L3 it pays 2 cycles for the L2 lookup. Random reads that hit are held
+up by the multiplications that compute their addresses.
 
 ## Floating point (`fpu.sv`)
 
@@ -110,7 +133,7 @@ crossbar (`cpu_xbar.sv`):
   then an ordinary store: posted, broadcast on a snoop lane, answer 0.
   Otherwise it is answered with 1 at once.
 - **AMOs** are performed by the L3 slice that owns the line, as a
-  read-modify-write in its one-request-at-a-time pipeline, and are answered
+  read-modify-write in the order the requests arrive, and are answered
   with the old value. At most one AMO is accepted per cycle die-wide; its line
   is invalidated in every L1 as it is accepted.
 - An accepted store or AMO to a reserved line clears the reservation.
@@ -132,6 +155,7 @@ crossbar (`cpu_xbar.sv`):
 | rv64ui, um, ua, uf, ud, uc under virtual memory (-v: an S-mode kernel demand-pages the test, which runs in U-mode; the other harts hammer memory with AMOs) | CPU die | pass |
 | the same without rv64ua | AGI die | pass |
 | `priv_test` | CPU die | pass: PLIC in the M context, threshold masking; delegation to S-mode; Sv39 with superpages and a 3-level walk; an A-bit fault fixed and retried; an unmapped page; a PLIC interrupt in the S context under translation; ECALL back to M |
+| `load_test` | CPU die, 8 harts | pass: no wrong value, no forbidden order |
 | `amo_test` | CPU die, 8 harts | pass: AMOADD, an LR/SC lock, an AMOSWAP lock, AMOADD.W on both words of a doubleword, AMOOR / AMOMAX / AMOMINU |
 
 `amo_test` found a livelock, now fixed. While seven cores spin on an AMO, the
@@ -142,9 +166,7 @@ from it.
 
 ## Not yet
 
-- Loads that execute out of order: they are issued early to the L2 but wait for the
-  ROB head for their data, one at a time through the L1D, which has one miss
-  in flight.
+- Store-to-load forwarding, and more than one store per cycle: stores retire alone.
 - Vectors (V), and out-of-order floating point: FP instructions wait for the
   ROB head, so FP code runs at one operation per cycle at best.
 - ASIDs, and hardware A/D updates.

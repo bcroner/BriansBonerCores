@@ -45,9 +45,7 @@ It ends the run at the first command that breaks one. All data is compared.
 
 Missing: ECC (HBM3 has it inside the DRAM; the controller does not add its
 own), per-bank refresh, power-down states, LPDDR5X for the low-power tier. An
-L3 slice still asks for one line at a time, so one slice cannot fill its channel;
-the queue is used when requests come from elsewhere or the slice learns to
-overlap misses.
+L3 slice has up to 8 lines on their way at once.
 
 ## Die-to-die links (`link_ctrl.sv`)
 

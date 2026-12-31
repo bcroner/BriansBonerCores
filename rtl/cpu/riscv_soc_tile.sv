@@ -20,7 +20,7 @@ module riscv_soc_tile
     parameter bit          EXT_A        = 1'b1, // the bus performs atomics
     parameter int unsigned L2_SETS      = 0,    // private L2; 0: none, the L1s share the bus port
     parameter int unsigned L2_WAYS      = 8,
-    parameter int unsigned L2_NMSHR     = 8
+    parameter int unsigned L2_NMSHR     = 16
 )(
     input  logic                    clk,
     input  logic                    rst_n,
