@@ -71,7 +71,7 @@ boner_soc_256 #(.NUM_CLUSTERS(64)) u_bbc_256 (
 | `0x70..0x74` | `LAST_VREG_W0..1` | RO | Low 64 bits of the last vector register the DMA wrote |
 | `0x80` | `CDCL_CFG` | R/W | `[11:0]` `num_vars`, the highest variable number used (2 to 4,095; 0 and 1 are reserved), `[27:16]` clause beats (512-bit lines, 16 edges each) |
 | `0x84` | `CDCL_BASE_ADDR` | R/W | `[27:0]` line address of the first clause beat |
-| `0x88` | `CDCL_CTRL` | R/W | `[0]` 1 starts the CDCL solve, 0 stops it |
+| `0x88` | `CDCL_CTRL` | R/W | `[0]` 1 starts the CDCL solve, 0 stops it; `[1]` clause beats come from the die's memory through the `ext_*` ports instead of the clause RAM (leave 0 where they are not connected) |
 | `0x8C` | `CDCL_STATUS` | RO | `[0]` busy, `[1]` SAT found, `[2]` UNSAT proven, `[3]` out of decision levels (no answer), `[31:16]` conflicts (low 16 bits) |
 | `0x90` | `CDCL_DECISIONS` | RO | decisions made |
 | `0x94` | `CDCL_CONFLICTS` | RO | conflicts (each one a hardware backjump) |

@@ -6,7 +6,7 @@
 #define N (128 * 1024 / 8)
 static uint64_t a[N] __attribute__((aligned(4096)));
 static uint64_t b[N] __attribute__((aligned(4096)));
-static double   f[N] __attribute__((aligned(4096)));
+static uint64_t f[N] __attribute__((aligned(4096)));
 static uint32_t next_[N / 8][16] __attribute__((aligned(4096)));
 static uint64_t c[N] __attribute__((aligned(4096)));
 
@@ -32,17 +32,17 @@ int main(uint64_t hart) {
     for (int i = 0; i < N; ++i) s += c[i] != 6;
     // random order: the index is computed, not loaded, so it is known early
     t0 = *MTIME;
-    for (uint32_t i = 0, k = 1; i < 2048; ++i) { k = k * 1103515245u + 12345u; s += (uint64_t)f[(k >> 8) % N]; }
+    for (uint32_t i = 0, k = 1; i < 2048; ++i) { k = k * 1103515245u + 12345u; s += ((volatile uint64_t*)f)[(k >> 8) % N]; }
     t1 = *MTIME;
-    for (uint32_t i = 0, k = 1; i < 2048; ++i) { k = k * 1103515245u + 12345u; s += (uint64_t)f[(k >> 8) % N]; }
+    for (uint32_t i = 0, k = 1; i < 2048; ++i) { k = k * 1103515245u + 12345u; s += ((volatile uint64_t*)f)[(k >> 8) % N]; }
     t2 = *MTIME;
     line("random reads             ", t1 - t0, t2 - t1, 2048);
     // each load needs the last one: nothing can overlap (written first, so from the L3)
     for (uint32_t i = 0; i < N / 8; ++i) next_[(i * 677) % (N / 8)][0] = ((i + 1) * 677) % (N / 8);
     s += sum(a, 1); s += sum(b, 1);
     uint32_t p = 0;
-    t0 = *MTIME; for (int i = 0; i < 2048; ++i) p = next_[p][0]; t1 = *MTIME;
-    p = 0;       for (int i = 0; i < 2048; ++i) p = next_[p][0]; t2 = *MTIME;
+    t0 = *MTIME; for (int i = 0; i < 2048; ++i) p = *(volatile uint32_t*)next_[p]; t1 = *MTIME;
+    p = 0;       for (int i = 0; i < 2048; ++i) p = *(volatile uint32_t*)next_[p]; t2 = *MTIME;
     line("pointer chase (from L3)  ", t1 - t0, t2 - t1, 2048);
     if (s != 0 || p != 0) { puts_("wrong sum\n"); fail(1); }
     pass();

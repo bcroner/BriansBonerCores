@@ -56,7 +56,7 @@ picolibc. Linux also needs `riscv64-linux-gnu-gcc` (GCC 14 or older), `dtc`,
 
 ```bash
 sudo apt-get install cmake g++ verilator gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf \
-                     gcc-riscv64-linux-gnu device-tree-compiler flex bison bc yosys
+                     gcc-riscv64-linux-gnu device-tree-compiler flex bison bc e2fsprogs yosys
 ```
 
 riscv-tests are fetched at a pinned commit on first use. CI runs the same
@@ -81,7 +81,7 @@ without CDCL.
 | link: random DMA, doorbell and window traffic with 1 flit in 40 damaged, memory compared byte for byte | 3 latencies × 3 seeds | pass; copies at 58, 53 and 25 to 46 of 64 bytes per cycle |
 | 3SAT workers against brute force | Supercompute die, 14 instances | pass |
 | SMP Linux 6.6, BusyBox shell, ext2 on the NVMe drive, power-off | CPU die, 2 cores | pass; see `docs/LINUX.md` and `linux/boot.log` |
-| lint, every warning on | both dies and the package, small and full size | clean |
+| lint, every warning on | both dies and the package, small and full size (BriansArch gate group at 16 of 256 units) | clean |
 | BonerCore cosim, cluster, MMIO, DMA, CDCL (SAT and UNSAT), 4K streamer | | pass |
 | CDCL solver against brute force, models checked | 260 random formulas | pass |
 | 256-core SoC (64 clusters × 4, chops = 8) | | pass |

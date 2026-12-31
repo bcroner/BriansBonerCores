@@ -213,9 +213,13 @@ PKG_SIM   := obj_pkg/Vbonercores_pkg
 
 pkg-lint:
 	$(VERILATOR) --lint-only -Wall $(PKG_V) --top-module bonercores_pkg $(PKG_SMALL) $(PKG_RTL)
+# in two runs, to stay within 15 GB: the package with a small BriansArch die, then
+# that die with its full 16 x 16 tile. Its gate group has 16 units here: at 256 the
+# network has 32,768 ports, more than Verilator can expand in that memory
 pkg-lint-full: $(TILE_SHELL)
-	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDPARAM $(PKG_V) --top-module bonercores_pkg \
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDPARAM $(PKG_V) --top-module bonercores_pkg -GARCH_ROWS=4 -GARCH_COLS=4 -GARCH_GROUP=4 \
 	    $(patsubst rtl/cpu/riscv_soc_tile.sv,$(TILE_SHELL),$(PKG_RTL))
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDPARAM $(PKG_V) --top-module arch_die -GGROUP_UNITS=16 $(PKG_RTL)
 $(PKG_SIM): $(PKG_RTL) tb/tb_pkg.cpp tb/dram.hpp tb/nvme_device.hpp
 	$(VSIM) $(PKG_V) --top-module bonercores_pkg $(PKG_SMALL) -CFLAGS "-O2 -std=c++20 -I$(CURDIR)/tb" \
 	    --Mdir obj_pkg -o Vbonercores_pkg $(PKG_RTL) tb/tb_pkg.cpp

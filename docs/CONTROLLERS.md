@@ -32,7 +32,7 @@ Between an L3 slice and one HBM pseudo-channel. It takes reads and writes of
 The timing parameters default to HBM3-class values at 1.2 GHz. They are
 not from a specific datasheet and have to be set for the stack that is used.
 
-The test runs 100,000 random requests per configuration in five access patterns
+The test runs 100,000 random requests per configuration and seed in five access patterns
 against `tb/dram.hpp`, a DRAM model with its own copy of the rules (tRCD, tRP,
 tRAS, tRTP, tWR, tWTR, tCCD, tRRD, tFAW, tRFC, refresh deadline, bus overlap).
 It ends the run at the first command that breaks one. All data is compared.
