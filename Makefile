@@ -22,7 +22,7 @@ RV_PREFIX ?= riscv64-unknown-elf-
 B         := build
 
 .PHONY: all test test-all clean sim \
-        boner-test cosim cluster mmio cdcl-mmio cdcl hbm4k dma soc256 \
+        boner-test cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256 \
         pkg-lint pkg-lint-full pkg-sim pkg-sw pkg-test \
         agi-lint agi-lint-full agi-sim agi-sw agi-isa agi-test \
         cpu-lint cpu-lint-full cpu-lint-flat cpu-sim cpu-sw cpu-isa cpu-test \
@@ -55,7 +55,7 @@ BON_MMIO  := $(BON_CL) rtl/boner_dma_2sat.sv $(BON_CDCL) rtl/boner_omnibus_mmio.
 BON_CF    := -CFLAGS -std=c++20 -CFLAGS -O2 -CFLAGS -I$(CURDIR)/sim -CFLAGS -I$(CURDIR)/include
 BON_V      = $(VERILATOR) -Wall -Wno-UNUSEDSIGNAL --cc --exe --build -j $(J) $(BON_CF)
 
-boner-test: cosim cluster mmio cdcl-mmio cdcl hbm4k dma soc256
+boner-test: cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256
 
 cosim:
 	$(BON_V) --top-module boner_core --Mdir obj_cosim -o Vcosim $(BON_CORE) sim/CoreSim.cpp tests/tb_cosim.cpp
@@ -72,6 +72,10 @@ cdcl-mmio:
 cdcl:
 	$(BON_V) --top-module boner_cdcl_hbm_top --Mdir obj_cdcl -o Vcdcl $(BON_CDCL) tests/tb_cdcl.cpp
 	./obj_cdcl/Vcdcl
+cdcl-fuzz:
+	$(BON_V) --top-module boner_cdcl_hbm_top --Mdir obj_cdclfuzz -o Vcdclfuzz $(BON_CDCL) tests/tb_cdcl_fuzz.cpp
+	./obj_cdclfuzz/Vcdclfuzz +n=200 +seed=1
+	./obj_cdclfuzz/Vcdclfuzz +n=60 +seed=2 +lat=7
 hbm4k:
 	$(BON_V) --top-module boner_hbm_streamer_4k --Mdir obj_hbm4k -o Vhbm4k rtl/boner_hbm_streamer_4k.sv tests/tb_hbm4k.cpp
 	./obj_hbm4k/Vhbm4k

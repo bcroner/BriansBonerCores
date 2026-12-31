@@ -76,6 +76,7 @@ without CDCL.
 | SMP Linux 6.6, BusyBox shell, power-off | CPU die, 2 cores | pass; see `docs/LINUX.md` and `linux/boot.log` |
 | lint, every warning on | both dies and the package, small and full size | clean |
 | BonerCore cosim, cluster, MMIO, DMA, CDCL (SAT and UNSAT), 4K streamer | | pass |
+| CDCL solver against brute force, models checked | 260 random formulas | pass |
 | 256-core SoC (64 clusters × 4, chops = 8) | | pass |
 | getfactors semiprime on 256 partitions | C++ model | 143 = 13 × 11 |
 

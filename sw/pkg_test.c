@@ -139,6 +139,8 @@ static void test_sc(void) {
     uint32_t sat[2]   = { edge12(2, 1, 3, 1), edge12(2, 1, 3, 0) };
     uint32_t unsat[4] = { edge12(2, 1, 3, 1), edge12(2, 1, 3, 0), edge12(2, 0, 3, 1), edge12(2, 0, 3, 0) };
     check(solve(sat, 2, 3) == 2, "CDCL: satisfiable");
+    *PEER32(DIE_SC, 0xA0) = 0;                // the model of variables 0..31: 2 true would contradict 3
+    check(((*PEER32(DIE_SC, 0xA4) >> 2) & 1) == 0 && ((*PEER32(DIE_SC, 0xA8) >> 2) & 1) == 1, "CDCL: its model, read over the link");
     check(solve(unsat, 4, 3) == 4, "CDCL: unsatisfiable");
     check(*PEER32(DIE_SC, 0x94) == 2, "CDCL: two conflicts, as in tb_cdcl_mmio");
 }

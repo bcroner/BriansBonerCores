@@ -68,6 +68,8 @@ int main(int argc, char** argv) {
     assert(drv.cdcl_sat());
     assert(!drv.cdcl_unsat());
     assert(drv.cdcl_conflicts() >= 1);
+    assert(!drv.cdcl_overflow());
+    assert(!drv.cdcl_value(2));          // the only way out of the conflict on 3
     std::printf("[PASS] AXI-Lite CDCL SAT: conflicts=%u decisions=%u\n",
                 drv.cdcl_conflicts(), drv.cdcl_decisions());
 
@@ -93,6 +95,20 @@ int main(int argc, char** argv) {
     assert(drv.cdcl_conflicts() == 2);
     std::printf("[PASS] AXI-Lite CDCL UNSAT: conflicts=%u decisions=%u\n",
                 drv.cdcl_conflicts(), drv.cdcl_decisions());
+
+    // 3. more decision levels than the 64 this block used to have
+    drv.cdcl_stop();
+    for (int i = 0; i < 4; ++i) tick(top);
+    std::array<uint32_t, 16> wide{};
+    wide[0] = drv.pack_edge12(300, true, 2, false);      // 300 must be false, since 2 is tried true first
+    wide[1] = drv.pack_edge12(299, true, 2, true);
+    drv.cdcl_upload_edges(0, wide);
+    drv.cdcl_start(300, 1, 0);
+    guard = 0;
+    while (!drv.cdcl_sat() && !drv.cdcl_unsat() && !drv.cdcl_overflow() && guard++ < 20000) tick(top);
+    assert(drv.cdcl_sat() && !drv.cdcl_overflow());
+    assert(drv.cdcl_value(2) && drv.cdcl_value(299) && !drv.cdcl_value(300));
+    std::printf("[PASS] AXI-Lite CDCL, 299 decision levels and the model read back\n");
 
     delete top;
     return 0;
