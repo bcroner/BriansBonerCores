@@ -58,7 +58,8 @@ the OS-side code and drive the engines through memory-mapped registers.
 One write-back, write-allocate slice per HBM pseudo-channel, on the memory side
 of the fabric, so the CPU, RZN lanes and graph engine always agree on memory.
 Set-associative with round-robin replacement; a dirty victim is written to HBM
-first; a full-line write skips the fetch. When a non-CPU master writes a line,
+first; a full-line write skips the fetch. Up to 8 misses are in flight per slice,
+and hits and other misses go on meanwhile (`make l3-test`). When a non-CPU master writes a line,
 the fabric invalidates it in the CPU L1s (as in BriansChip).
 
 ### RZN engine (`rtl/agi/rzn_engine.sv`)

@@ -17,7 +17,10 @@ module riscv_soc_tile
     parameter int unsigned ILINES       = 512,
     parameter int unsigned DLINES       = 128,
     parameter int unsigned SNOOP_K      = 1,    // store snoops per cycle
-    parameter bit          EXT_A        = 1'b1  // the bus performs atomics
+    parameter bit          EXT_A        = 1'b1, // the bus performs atomics
+    parameter int unsigned L2_SETS      = 0,    // private L2; 0: none, the L1s share the bus port
+    parameter int unsigned L2_WAYS      = 8,
+    parameter int unsigned L2_NMSHR     = 16
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -34,6 +37,13 @@ module riscv_soc_tile
     input  logic                    bus_gnt_i,
     input  logic [63:0]             bus_rdata_i,
     input  logic [511:0]            bus_rline_i,
+    // Split line reads (tiles with an L2): accepted by acc, answered by id in any order
+    output logic                    bus_split_o,
+    output logic [BUS_IDB-1:0]      bus_id_o,
+    input  logic                    bus_acc_i,
+    input  logic                    rsp_valid_i,
+    input  logic [BUS_IDB-1:0]      rsp_id_i,
+    input  logic [511:0]            rsp_line_i,
     // Store snoop broadcast and line invalidation
     input  logic [SNOOP_K-1:0]       snoop_valid_i,
     input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
@@ -61,10 +71,18 @@ module riscv_soc_tile
     logic [4:0]      damo_op;
     logic [XLEN-1:0] daddr, dwdata, drdata;
     logic [1:0]      dsize;
-    logic            branch_flush;
+    logic            branch_flush, pf_valid;
+    logic [63:0]     pf_addr;
     logic [XLEN-1:0] recover_pc;
+    // loads that run out of order
+    logic [1:0][63:0]  l1_pa, l1_data, ans_addr;
+    logic [1:0]        l1_hit, ans_v, ans_ok;
+    logic              e_req, e_take, e_nack;
+    logic [63:0]       e_addr, e_nack_addr;
+    logic [1:0][511:0] ans_line;
 
-    riscv_mclass_top #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A)) u_core (
+    riscv_mclass_top #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A), .OOO_LOADS(L2_SETS != 0),
+                       .SNOOP_K(SNOOP_K)) u_core (
         .clk           (clk),
         .rst_n         (rst_n),
         .hart_id_i     (64'(hart_id_i)),
@@ -86,6 +104,25 @@ module riscv_soc_tile
         .damo_f5_o     (damo_op),
         .dready_i      (dready),
         .drdata_i      (drdata),
+        .l1_pa_o       (l1_pa),
+        .l1_hit_i      (l1_hit),
+        .l1_data_i     (l1_data),
+        .e_req_o       (e_req),
+        .e_addr_o      (e_addr),
+        .e_take_i      (e_take),
+        .e_nack_i      (e_nack),
+        .e_nack_addr_i (e_nack_addr),
+        .ans_v_i       (ans_v),
+        .ans_ok_i      (ans_ok),
+        .ans_addr_i    (ans_addr),
+        .ans_line_i    (ans_line),
+        .snoop_valid_i (snoop_valid_i),
+        .snoop_addr_i  (snoop_addr_i),
+        .snoop_wmask_i (snoop_wmask_i),
+        .inval_valid_i (inval_valid_i),
+        .inval_addr_i  (inval_addr_i),
+        .pf_valid_o    (pf_valid),
+        .pf_addr_o     (pf_addr),
         .irq_msip_i    (irq_msip_i),
         .irq_mtip_i    (irq_mtip_i),
         .irq_meip_i    (irq_meip_i),
@@ -98,6 +135,8 @@ module riscv_soc_tile
         .minstret_o    (minstret_o)
     );
 
+    logic [511:0] i_rline, d_rline;
+    logic [63:0]  d_rdata;
     logic        i_req, i_gnt;
     logic [63:0] i_addr;
     l1i_cache #(.LINES(ILINES), .SNOOP_K(SNOOP_K)) u_l1i (
@@ -115,7 +154,7 @@ module riscv_soc_tile
         .bus_req_o    (i_req),
         .bus_addr_o   (i_addr),
         .bus_gnt_i    (i_gnt),
-        .bus_rline_i  (bus_rline_i),
+        .bus_rline_i  (i_rline),
         .snoop_valid_i(snoop_valid_i),
         .snoop_addr_i (snoop_addr_i),
         .inval_valid_i(inval_valid_i),
@@ -138,6 +177,12 @@ module riscv_soc_tile
         .amo_i        (damo_op),
         .ready_o      (dready),
         .rdata_o      (drdata),
+        .l_pa_i       (l1_pa),
+        .l_hit_o      (l1_hit),
+        .l_data_o     (l1_data),
+        .f_valid_i    (ans_v & ans_ok),
+        .f_addr_i     (ans_addr),
+        .f_line_i     (ans_line),
         .bus_req_o    (d_req),
         .bus_we_o     (d_we),
         .bus_line_o   (d_line),
@@ -147,8 +192,8 @@ module riscv_soc_tile
         .bus_atom_o   (d_atom),
         .bus_amo_o    (d_amo),
         .bus_gnt_i    (d_gnt),
-        .bus_rdata_i  (bus_rdata_i),
-        .bus_rline_i  (bus_rline_i),
+        .bus_rdata_i  (d_rdata),
+        .bus_rline_i  (d_rline),
         .snoop_valid_i(snoop_valid_i),
         .snoop_addr_i (snoop_addr_i),
         .snoop_wdata_i(snoop_wdata_i),
@@ -157,36 +202,73 @@ module riscv_soc_tile
         .inval_addr_i (inval_addr_i)
     );
 
-    // ---------------- bus arbiter ----------------
-    // The owner keeps the bus until its grant. A free bus goes to the data
-    // cache unless the instruction cache was refused last time.
-    logic busy, last_i, own_i, pick_i;
-    always_comb begin
-        pick_i      = busy ? own_i : (i_req && (!d_req || !last_i));
-        bus_req_o   = pick_i ? i_req  : d_req;
-        bus_we_o    = !pick_i && d_we;
-        bus_line_o  = pick_i || d_line;
-        bus_addr_o  = pick_i ? i_addr : d_addr;
-        bus_wdata_o = d_wdata;
-        bus_wmask_o = pick_i ? 8'h00  : d_wmask;
-        bus_atom_o  = !pick_i && d_atom;
-        bus_amo_o   = d_amo;
-    end
-    assign i_gnt = pick_i && bus_gnt_i;
-    assign d_gnt = !pick_i && bus_gnt_i;
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            busy   <= 1'b0;
-            own_i  <= 1'b0;
-            last_i <= 1'b0;
-        end else if (bus_req_o && bus_gnt_i) begin
-            busy   <= 1'b0;
-            last_i <= pick_i;
-        end else if (bus_req_o) begin
-            busy  <= 1'b1;
-            own_i <= pick_i;
+    generate
+    if (L2_SETS != 0) begin : gen_l2
+        logic ord_d;
+        l2_cache #(.SETS(L2_SETS), .WAYS(L2_WAYS), .NMSHR(L2_NMSHR), .SNOOP_K(SNOOP_K), .IDB(BUS_IDB),
+                   .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_l2 (
+            .clk(clk), .rst_n(rst_n),
+            .d_req(d_req), .d_we(d_we), .d_line(d_line), .d_addr(d_addr), .d_atom(d_atom),
+            .d_gnt(d_gnt), .d_rdata(d_rdata), .d_rline(d_rline),
+            .i_req(i_req), .i_addr(i_addr), .i_gnt(i_gnt), .i_rline(i_rline),
+            .e_req(e_req), .e_addr(e_addr), .e_take(e_take), .e_nack(e_nack), .e_nack_addr(e_nack_addr),
+            .e_v(ans_v), .e_ok(ans_ok), .e_v_addr(ans_addr), .e_line(ans_line),
+            .pf_valid(pf_valid), .pf_addr(pf_addr),
+            .bus_req(bus_req_o), .bus_ord_d(ord_d), .bus_split(bus_split_o), .bus_id(bus_id_o),
+            .bus_line(bus_line_o), .bus_addr(bus_addr_o), .bus_acc(bus_acc_i), .bus_gnt(bus_gnt_i),
+            .bus_rdata(bus_rdata_i), .bus_rline(bus_rline_i),
+            .rsp_valid(rsp_valid_i), .rsp_id(rsp_id_i), .rsp_line(rsp_line_i),
+            .snoop_valid_i(snoop_valid_i), .snoop_addr_i(snoop_addr_i), .snoop_wdata_i(snoop_wdata_i),
+            .snoop_wmask_i(snoop_wmask_i), .inval_valid_i(inval_valid_i), .inval_addr_i(inval_addr_i)
+        );
+        assign bus_we_o    = ord_d && d_we;
+        assign bus_wdata_o = d_wdata;
+        assign bus_wmask_o = ord_d ? d_wmask : 8'h00;
+        assign bus_atom_o  = ord_d && d_atom;
+        assign bus_amo_o   = d_amo;
+    end else begin : gen_arb
+        // ---------------- bus arbiter ----------------
+        // The owner keeps the bus until its grant. A free bus goes to the data
+        // cache unless the instruction cache was refused last time.
+        logic busy, last_i, own_i, pick_i;
+        always_comb begin
+            pick_i      = busy ? own_i : (i_req && (!d_req || !last_i));
+            bus_req_o   = pick_i ? i_req  : d_req;
+            bus_we_o    = !pick_i && d_we;
+            bus_line_o  = pick_i || d_line;
+            bus_addr_o  = pick_i ? i_addr : d_addr;
+            bus_wdata_o = d_wdata;
+            bus_wmask_o = pick_i ? 8'h00  : d_wmask;
+            bus_atom_o  = !pick_i && d_atom;
+            bus_amo_o   = d_amo;
         end
+        assign i_gnt = pick_i && bus_gnt_i;
+        assign d_gnt = !pick_i && bus_gnt_i;
+        always_ff @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                busy   <= 1'b0;
+                own_i  <= 1'b0;
+                last_i <= 1'b0;
+            end else if (bus_req_o && bus_gnt_i) begin
+                busy   <= 1'b0;
+                last_i <= pick_i;
+            end else if (bus_req_o) begin
+                busy  <= 1'b1;
+                own_i <= pick_i;
+            end
+        end
+        assign i_rline     = bus_rline_i;
+        assign d_rline     = bus_rline_i;
+        assign d_rdata     = bus_rdata_i;
+        assign bus_split_o = 1'b0;
+        assign bus_id_o    = '0;
+        assign {e_take, e_nack, ans_v, ans_ok} = '0;
+        assign e_nack_addr = '0;
+        assign ans_addr    = '0;
+        assign ans_line    = '0;
+        wire unused_l2 = &{1'b0, e_req, e_addr, pf_valid, pf_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
     end
+    endgenerate
 
     // Telemetry only
     wire unused_ok = &{1'b0, branch_flush, recover_pc};

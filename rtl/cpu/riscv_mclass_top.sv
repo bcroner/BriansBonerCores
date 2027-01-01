@@ -2,13 +2,16 @@
 //
 //   fetch (TAGE + RAS) -> fetch buffer -> decode + rename + dispatch
 //     -> issue queue -> NUM_ALU ALU pipes / multiply-divide unit
-//     -> reorder buffer -> in-order retirement (loads, stores, CSRs, traps)
+//        / load unit (L1D, L2; CPU die)
+//     -> reorder buffer -> in-order retirement (stores, CSRs, traps; loads not done yet)
 module riscv_mclass_top
     import riscv_mclass_pkg::*;
 #(
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h0080_0000,
-    parameter bit          EXT_A     = 1'b1
+    parameter bit          EXT_A     = 1'b1,
+    parameter bit          OOO_LOADS = 1'b0,      // loads run out of order (load_unit.sv): needs an L2
+    parameter int unsigned SNOOP_K   = 1
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -38,6 +41,27 @@ module riscv_mclass_top
     output logic [4:0]              damo_f5_o,
     input  logic                    dready_i,
     input  logic [XLEN-1:0]         drdata_i,
+    // Loads that run out of order: L1D lookups, lines from the L2, and the die's writes
+    output logic [1:0][63:0]        l1_pa_o,
+    input  logic [1:0]              l1_hit_i,
+    input  logic [1:0][63:0]        l1_data_i,
+    output logic                    e_req_o,
+    output logic [63:0]             e_addr_o,
+    input  logic                    e_take_i,
+    input  logic                    e_nack_i,
+    input  logic [63:0]             e_nack_addr_i,
+    input  logic [1:0]              ans_v_i,
+    input  logic [1:0]              ans_ok_i,
+    input  logic [1:0][63:0]        ans_addr_i,
+    input  logic [1:0][511:0]       ans_line_i,
+    input  logic [SNOOP_K-1:0]       snoop_valid_i,
+    input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
+    input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
+    input  logic                    inval_valid_i,
+    input  logic [63:0]             inval_addr_i,
+    // a line the core will probably load soon (physical, in RAM, permitted)
+    output logic                    pf_valid_o,
+    output logic [63:0]             pf_addr_o,
 
     input  logic                    irq_msip_i,
     input  logic                    irq_mtip_i,
@@ -54,7 +78,7 @@ module riscv_mclass_top
 );
 
     localparam int unsigned NRD = 2 * NUM_ALU + 2;
-    localparam int unsigned NWR = NUM_ALU + 2;
+    localparam int unsigned NWR = NUM_ALU + 4;
 
     logic flush;
     logic [XLEN-1:0] redirect_pc;
@@ -63,7 +87,7 @@ module riscv_mclass_top
     logic [1:0]  priv, mpp;
     logic        sfence, mprv, sum, mxr;
     logic [63:0] satp;
-    wire unused_xlat = &{1'b0, mpp, sfence, mprv, satp, first_is32};
+    wire unused_xlat = &{1'b0, sfence, first_is32, satp[59:0]};
 
     // Sv39 TLB: port a translates fetch, port b the ROB head
     logic [XLEN-1:0] fetch_va, fetch_pa, fetch_va2, fetch_pa2;
@@ -73,6 +97,26 @@ module riscv_mclass_top
     logic [63:0]     ib_va, t_fill_va;
     logic [1:0]      t_fill_lvl;
     logic            fb_iwalk;
+
+    logic            touch_v, id_hit;
+    // loads that run out of order
+    logic [1:0][63:0] ldu_va;
+    logic [1:0]       ldu_req, ldu_hit, ld_v, ld_wr;
+    logic [1:0][43:0] ldu_ppn;
+    logic [1:0][7:0]  ldu_perm;
+    logic [1:0][ROB_IDX_BITS-1:0]     ld_rob;
+    logic [1:0][LQ_BITS-1:0]          ld_lq;
+    logic [1:0][PHYS_REG_BITS-1:0]    ld_prd;
+    logic [1:0][XLEN-1:0]             ld_data;
+    logic [LQ_ENTRIES-1:0]            lq_stale, lq_free;
+    logic [LQ_ENTRIES-1:0][XLEN-1:0]  lq_value;
+    logic                             sq_ok, hd_take, st_pop, ld_wrong;
+    logic [ROB_IDX_BITS-1:0]          hd_rob;
+    logic [XLEN-1:0]                  ld_wrong_pc;
+    logic [NUM_ALU-1:0]               agu_lost;
+    logic [XLEN-1:0] touch_va;
+    logic [43:0]     id_ppn;
+    logic [7:0]      id_perm;
 
     tlb_sv39 u_tlb (
         .clk        (clk),
@@ -90,6 +134,15 @@ module riscv_mclass_top
         .b_hit_o    (ib_hit),
         .b_ppn_o    (ib_ppn),
         .b_perm_o   (ib_perm),
+        .d_va_i     (touch_va),
+        .d_hit_o    (id_hit),
+        .d_ppn_o    (id_ppn),
+        .d_perm_o   (id_perm),
+        .l_req_i    (ldu_req),
+        .l_va_i     (ldu_va),
+        .l_hit_o    (ldu_hit),
+        .l_ppn_o    (ldu_ppn),
+        .l_perm_o   (ldu_perm),
         .fill_i     (t_fill),
         .fill_va_i  (t_fill_va),
         .fill_lvl_i (t_fill_lvl),
@@ -157,6 +210,33 @@ module riscv_mclass_top
         .acc_i (ACC_FETCH),
         .ok_o  (pmp_all_ok)
     );
+
+    // ---------------- early load addresses -> prefetch hints ----------------
+    logic [63:0] touch_pa;
+    logic [1:0]  touch_ep;
+    logic        touch_xl, touch_ok, touch_pmp;
+    assign touch_ep = (mprv && priv == 2'd3) ? mpp : priv;
+    assign touch_xl = (satp[63:60] == 4'd8) && (touch_ep != 2'd3);
+    assign touch_pa = touch_xl ? {8'd0, id_ppn, touch_va[11:0]} : touch_va;
+    always_comb begin
+        touch_ok = touch_v && touch_pmp && touch_pa >= RAM_BASE && touch_pa < RAM_BASE + RAM_BYTES &&
+                   (!touch_xl || (touch_va[63:39] == {25{touch_va[38]}} && id_hit &&
+                                  pte_allows(id_perm, ACC_LOAD, touch_ep, sum, mxr)));
+    end
+    pmp_check u_pmp_touch (
+        .cfg_i (pmp_cfg),
+        .addr_i(pmp_addr),
+        .pa_i  (touch_pa),
+        .len_i (13'd64),
+        .priv_i(touch_ep),
+        .acc_i (ACC_LOAD),
+        .ok_o  (touch_pmp)
+    );
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) pf_valid_o <= 1'b0;
+        else        pf_valid_o <= touch_ok;
+    always_ff @(posedge clk)
+        if (touch_ok) pf_addr_o <= {touch_pa[63:6], 6'd0};
 
     logic imem2_need;
     assign imem_en_o   = fetch_ok;
@@ -295,7 +375,7 @@ module riscv_mclass_top
         .rst_n           (rst_n),
         .flush_i         (flush),
         .uops_i          (dec_uops),
-        .rob_space_i     (rob_space),
+        .rob_space_i     (sq_ok ? rob_space : '0),
         .iq_space_i      (iq_space),
         .commit_valid_i  (cm_valid),
         .commit_has_rd_i (cm_has_rd),
@@ -328,6 +408,8 @@ module riscv_mclass_top
         .mdu_wb_prd_i  (mdu_wb_prd),
         .cm_wb_valid_i (cm_wb_valid),
         .cm_wb_prd_i   (cm_wb_prd),
+        .ld_wb_valid_i (ld_wr),
+        .ld_wb_prd_i   (ld_prd),
         .alu_valid_o   (alu_valid),
         .alu_uop_o     (alu_uop),
         .alu_prs1_o    (alu_prs1),
@@ -363,6 +445,11 @@ module riscv_mclass_top
         rf_we[NUM_ALU + 1]      = cm_wb_valid;
         rf_waddr[NUM_ALU + 1]   = cm_wb_prd;
         rf_wdata[NUM_ALU + 1]   = cm_wb_data;
+        for (int n = 0; n < 2; n++) begin
+            rf_we[NUM_ALU + 2 + n]    = ld_wr[n];
+            rf_waddr[NUM_ALU + 2 + n] = ld_prd[n];
+            rf_wdata[NUM_ALU + 2 + n] = ld_data[n];
+        end
     end
 
     phys_regfile #(.NREAD(NRD), .NWRITE(NWR)) u_prf (
@@ -399,6 +486,63 @@ module riscv_mclass_top
         .mdu_wb_data_o (mdu_wb_data)
     );
 
+    generate
+        if (OOO_LOADS) begin : gen_loads
+            load_unit #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .SNOOP_K(SNOOP_K)) u_loads (
+                .clk(clk), .rst_n(rst_n), .flush_i(flush),
+                .disp_valid_i(disp_valid), .disp_uop_i(disp_uop), .disp_rob_i(disp_rob), .sq_ok_o(sq_ok),
+                .agu_valid_i(alu_valid), .agu_uop_i(alu_uop), .agu_rob_i(alu_rob), .agu_prd_i(alu_prd),
+                .agu_wb_i(alu_wb), .agu_lost_o(agu_lost),
+                .ld_v_o(ld_v), .ld_wr_o(ld_wr), .ld_rob_o(ld_rob), .ld_lq_o(ld_lq), .ld_prd_o(ld_prd),
+                .ld_data_o(ld_data), .stale_o(lq_stale), .value_o(lq_value),
+                .hd_take_i(hd_take), .hd_rob_i(hd_rob), .free_i(lq_free), .st_pop_i(st_pop),
+                .wrong_i(ld_wrong), .wrong_pc_i(ld_wrong_pc),
+                .xl_i(touch_xl), .ep_i(touch_ep), .sum_i(sum), .mxr_i(mxr), .tlb_fill_i(t_fill),
+                .tlb_req_o(ldu_req), .tlb_va_o(ldu_va), .tlb_hit_i(ldu_hit), .tlb_ppn_i(ldu_ppn), .tlb_perm_i(ldu_perm),
+                .pmp_cfg_i(pmp_cfg), .pmp_addr_i(pmp_addr),
+                .l1_pa_o(l1_pa_o), .l1_hit_i(l1_hit_i), .l1_data_i(l1_data_i),
+                .e_req_o(e_req_o), .e_addr_o(e_addr_o), .e_take_i(e_take_i), .e_nack_i(e_nack_i),
+                .e_nack_addr_i(e_nack_addr_i), .ans_v_i(ans_v_i), .ans_ok_i(ans_ok_i), .ans_addr_i(ans_addr_i),
+                .ans_line_i(ans_line_i),
+                .snoop_valid_i(snoop_valid_i), .snoop_addr_i(snoop_addr_i), .snoop_wmask_i(snoop_wmask_i),
+                .inval_valid_i(inval_valid_i), .inval_addr_i(inval_addr_i)
+            );
+            // loads that found the load queue full at least have their lines fetched
+            logic [NUM_ALU-1:0] t_v;
+            logic [XLEN-1:0]    t_va [NUM_ALU];
+            always_comb
+                for (int p = 0; p < int'(NUM_ALU); p++) begin
+                    t_v[p]  = agu_lost[p];
+                    t_va[p] = alu_wb[p].result;
+                end
+            load_touch u_touch (
+                .clk       (clk),
+                .rst_n     (rst_n),
+                .flush_i   (flush),
+                .ld_valid_i(t_v),
+                .ld_va_i   (t_va),
+                .valid_o   (touch_v),
+                .va_o      (touch_va)
+            );
+        end else begin : gen_no_loads
+            assign {sq_ok, ld_v, ld_wr, ld_rob, ld_lq, ld_prd, ld_data} = {1'b1, {($bits(ld_v) + $bits(ld_wr) +
+                    $bits(ld_rob) + $bits(ld_lq) + $bits(ld_prd) + $bits(ld_data)){1'b0}}};
+            assign lq_stale = '0;
+            assign lq_value = '0;
+            assign agu_lost = '0;
+            assign ldu_req  = '0;
+            assign ldu_va   = '0;
+            assign l1_pa_o  = '0;
+            assign e_req_o  = 1'b0;
+            assign e_addr_o = '0;
+            wire unused_ld = &{1'b0, agu_lost, ldu_hit, ldu_ppn, ldu_perm, lq_free, hd_take, hd_rob, st_pop, ld_wrong, ld_wrong_pc,
+                               l1_hit_i, l1_data_i, e_take_i, e_nack_i, e_nack_addr_i, ans_v_i, ans_ok_i, ans_addr_i,
+                               ans_line_i, snoop_valid_i, snoop_addr_i, snoop_wmask_i, inval_valid_i, inval_addr_i};
+            assign touch_v  = 1'b0;
+            assign touch_va = '0;
+        end
+    endgenerate
+
     rob_640 #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A)) u_rob (
         .clk           (clk),
         .rst_n         (rst_n),
@@ -413,6 +557,17 @@ module riscv_mclass_top
         .mdu_wb_valid_i(mdu_wb_valid),
         .mdu_wb_rob_i  (mdu_wb_rob),
         .mdu_wb_data_i (mdu_wb_data),
+        .ld_v_i        (ld_v),
+        .ld_rob_i      (ld_rob),
+        .ld_lq_i       (ld_lq),
+        .lq_stale_i    (lq_stale),
+        .lq_value_i    (lq_value),
+        .hd_take_o     (hd_take),
+        .hd_rob_o      (hd_rob),
+        .lq_free_o     (lq_free),
+        .st_pop_o      (st_pop),
+        .ld_wrong_o    (ld_wrong),
+        .ld_wrong_pc_o (ld_wrong_pc),
         .cm_valid_o    (cm_valid),
         .cm_has_rd_o   (cm_has_rd),
         .cm_rd_o       (cm_rd),

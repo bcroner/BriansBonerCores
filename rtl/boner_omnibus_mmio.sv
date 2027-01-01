@@ -24,7 +24,14 @@ module boner_omnibus_mmio (
     // status levels, for an interrupt or doorbell (edges are events)
     output logic        ev_dma_done,
     output logic        ev_sat,
-    output logic        ev_unsat
+    output logic        ev_unsat,
+    // clause beats from memory outside this block (CDCL_CTRL bit 1), in order,
+    // one request at a time; addresses count 64-byte lines
+    output logic         ext_req_valid,
+    input  logic         ext_req_ready,
+    output logic [27:0]  ext_req_addr,
+    input  logic         ext_rsp_valid,
+    input  logic [511:0] ext_rsp_rdata
 );
     wire _unused_wstrb = &{1'b0, s_axi_wstrb};
 
@@ -94,7 +101,9 @@ module boner_omnibus_mmio (
     logic [11:0]  cdcl_num_vars, cdcl_clause_widx;
     logic [15:0]  cdcl_num_beats;
     logic [27:0]  cdcl_base_addr;
-    logic         cdcl_solve_start;
+    logic         cdcl_solve_start, cdcl_ext;
+    logic         cdcl_req_ready, ram_rsp_valid;
+    logic [511:0] ram_rsp_rdata;
     logic         cdcl_solve_busy, cdcl_sat_found, cdcl_unsat_proven, cdcl_overflow;
     logic [6:0]   cdcl_model_idx;            // {bank[3:0], word[2:0]}: variables 32i..32i+31
     logic [255:0] cdcl_asg_trues, cdcl_asg_falses;
@@ -104,15 +113,20 @@ module boner_omnibus_mmio (
     logic         cdcl_hbm_req_valid, cdcl_hbm_rsp_valid;
     logic [27:0]  cdcl_hbm_req_addr;
     logic [511:0] cdcl_hbm_rsp_rdata;
+    assign ext_req_valid      = cdcl_hbm_req_valid && cdcl_ext;
+    assign ext_req_addr       = cdcl_hbm_req_addr;
+    assign cdcl_req_ready     = !cdcl_ext || ext_req_ready;
+    assign cdcl_hbm_rsp_valid = cdcl_ext ? ext_rsp_valid : ram_rsp_valid;
+    assign cdcl_hbm_rsp_rdata = cdcl_ext ? ext_rsp_rdata : ram_rsp_rdata;
 
     always_ff @(posedge aclk or negedge aresetn) begin
         if (!aresetn) begin
-            cdcl_hbm_rsp_valid <= 1'b0;
-            cdcl_hbm_rsp_rdata <= 512'd0;
+            ram_rsp_valid <= 1'b0;
+            ram_rsp_rdata <= 512'd0;
         end else begin
-            cdcl_hbm_rsp_valid <= cdcl_hbm_req_valid;
+            ram_rsp_valid <= cdcl_hbm_req_valid && !cdcl_ext;
             if (cdcl_hbm_req_valid) begin
-                cdcl_hbm_rsp_rdata <= cdcl_clause_ram[cdcl_hbm_req_addr[5:0]];
+                ram_rsp_rdata <= cdcl_clause_ram[cdcl_hbm_req_addr[5:0]];
             end
         end
     end
@@ -137,7 +151,7 @@ module boner_omnibus_mmio (
         .asg_trues        (cdcl_asg_trues),
         .asg_falses       (cdcl_asg_falses),
         .hbm_req_valid    (cdcl_hbm_req_valid),
-        .hbm_req_ready    (1'b1),
+        .hbm_req_ready    (cdcl_req_ready),
         .hbm_req_addr     (cdcl_hbm_req_addr),
         .hbm_rsp_valid    (cdcl_hbm_rsp_valid),
         .hbm_rsp_rdata    (cdcl_hbm_rsp_rdata)
@@ -159,7 +173,7 @@ module boner_omnibus_mmio (
             dma_done_sticky <= 1'b0; last_vreg_idx <= 5'd0; last_vreg_data <= 256'd0;
             cdcl_num_vars <= 12'd2; cdcl_num_beats <= 16'd1; cdcl_base_addr <= 28'd0;
             cdcl_solve_start <= 1'b0; cdcl_clause_widx <= 12'd0;
-            cdcl_model_idx <= 7'd0;
+            cdcl_model_idx <= 7'd0; cdcl_ext <= 1'b0;
             s_axi_bvalid <= 1'b0;
         end else begin
             host_l1_we_pulse <= 1'b0; dma_start_pulse <= 1'b0;
@@ -184,7 +198,7 @@ module boner_omnibus_mmio (
                     8'h64: begin dma_sram[dma_sram_widx] <= s_axi_wdata; dma_sram_widx <= dma_sram_widx + 8'd1; end
                     8'h80: begin cdcl_num_vars <= s_axi_wdata[11:0]; cdcl_num_beats <= {4'd0, s_axi_wdata[27:16]}; end
                     8'h84: cdcl_base_addr   <= s_axi_wdata[27:0];
-                    8'h88: cdcl_solve_start <= s_axi_wdata[0];
+                    8'h88: begin cdcl_solve_start <= s_axi_wdata[0]; cdcl_ext <= s_axi_wdata[1]; end
                     8'h98: cdcl_clause_widx <= s_axi_wdata[11:0];
                     8'h9C: begin
                         cdcl_clause_ram[cdcl_clause_widx[9:4]][cdcl_clause_widx[3:0]*32 +: 32] <= s_axi_wdata;
@@ -216,7 +230,7 @@ module boner_omnibus_mmio (
                     8'h74: s_axi_rdata <= last_vreg_data[63:32];
                     8'h80: s_axi_rdata <= {4'd0, cdcl_num_beats[11:0], 4'd0, cdcl_num_vars};
                     8'h84: s_axi_rdata <= {4'd0, cdcl_base_addr};
-                    8'h88: s_axi_rdata <= {31'd0, cdcl_solve_start};
+                    8'h88: s_axi_rdata <= {30'd0, cdcl_ext, cdcl_solve_start};
                     8'h8C: s_axi_rdata <= {cdcl_conflict_count[15:0], 12'd0, cdcl_overflow, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
                     8'h90: s_axi_rdata <= cdcl_decision_count;
                     8'h94: s_axi_rdata <= cdcl_conflict_count;

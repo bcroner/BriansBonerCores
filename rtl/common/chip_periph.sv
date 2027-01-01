@@ -17,6 +17,8 @@
 //                byte 6 modem status (CTS, DSR and DCD on), byte 7 scratch
 //   0x2000_0000  GPU controller registers  } forwarded to gpu_ctrl
 //   GPU_WIN      GPU group windows         }
+//   On the CPU die GPU_WIN is the PCIe root port: 0x2000_0000 - 0x2FFF_FFFF
+//   (pcie_rc.sv).
 //   0x3000_0000  package link registers    } forwarded to the die's link
 //   0x4000_0000 - 0x7FFF_FFFF  windows onto the other dies } port (die_port.sv)
 // Anything else reads 0 and ignores writes.
@@ -132,7 +134,7 @@ module chip_periph #(
     wire  [63:0] coff = io_addr - CLINT;
 
     assign io_busy  = 1'b0;
-    assign gm_req   = io_req && is_gpu;
+    assign gm_req   = io_req && is_gpu && !io_line;
     assign gm_we    = io_we;
     assign gm_addr  = io_addr;
     assign gm_wdata = io_wdata;
@@ -140,7 +142,7 @@ module chip_periph #(
     // a line read is an instruction fetch gone astray: it never reaches the link
     wire  is_link   = io_addr[63:16] == 48'h3000 || io_addr[63:30] == 34'd1;
     assign lk_req   = io_req && is_link && !io_line;
-    assign io_ack   = io_req && (is_gpu ? gm_ack : (!lk_req || lk_ack));
+    assign io_ack   = io_req && ((!gm_req || gm_ack) && (!lk_req || lk_ack));
 
     always_comb begin
         io_rline = '0;
