@@ -1,296 +1,277 @@
-// Two die ports and the link between them (tb/link_pair.sv) under random
-// traffic both ways at once: DMA pushes and pulls of any length, doorbells,
-// window reads and writes while DMAs run, and accesses to addresses the peer
-// does not have, with memories and registers that answer at random.
+// Random traffic between two die ports over one link (tb/link_pair.sv).
 //
-// Checked:
-//   * when a push reports done, the peer's memory holds exactly the bytes
-//     asked for, and when a pull does, this die's does: nothing missing, late,
-//     or past the end (each die's whole landing area is compared every time);
-//   * a doorbell rung after a push is seen after its data, and carries its word;
-//   * a window read returns what the window writes before it left there;
-//   * no access leaves a die's memory or registers, and each refused one sets
-//     the peer's flag, and answers all ones or a DMA error to the asker;
-//   * a request on a memory or register port holds still until it is answered.
-// Last: a link that goes down in the middle of a DMA ends it with an error,
-// and the rate of a long push is measured.
+// Both dies run at once, each its own endless mix: a DMA push or pull of random
+// length and place, window reads of the peer's registers while it runs, then a
+// doorbell. Memory answers reads out of order after random times. When a DMA
+// reports done, the whole destination area is compared with a model, so a byte
+// that is wrong, late or outside the transfer is caught. The doorbell's payload
+// must reach the peer's mailbox.
 //
-// Usage: Vlink_pair [+seed=S] [+ops=N] [+name=...]
+// One flit in 40 is damaged on the way (a bit, a burst, a number, a CRC, or the
+// whole flit): the link controllers must hide all of it.
+//
+// Access control: each die opens its source area to the peer read-only and its
+// landing area write-only. Some DMAs aim at an area that is not open that way:
+// they must end with the error bit and change nothing. Before the regions are
+// set up everything must be refused.
+//
+// Then: throughput of a long copy with fast memory, and a link that dies in the
+// middle of one. No progress for 100,000 cycles is a deadlock.
 #include "Vlink_pair.h"
 #include "verilated.h"
 
-#include <array>
-#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <memory>
 #include <random>
 #include <string>
 #include <vector>
 
-static constexpr uint64_t REGS = 0x30000000, WIN = 0x40000000, RAM = 0x80000000;
-static constexpr uint64_t SIZE = 0x10000, Q = SIZE / 4, NREG = 0x100;
-// a die's memory: quarter 0 the peer pushes into, 1 this die pulls into,
-// 2 is what it pushes from, 3 is what the peer pulls from
+static constexpr uint64_t BASE = 0x80000000ull, REGS = 0x30000000ull;
+static constexpr uint32_t AREA = 0x4000;      // 16 KB areas: 0 source, 1 own pulls land, 2 peer's pushes land, 3 closed
+static std::mt19937_64 rng;
+static uint64_t rnd(uint64_t n) { return rng() % n; }
+static uint64_t reg_value(int die, uint64_t off) { return (off * 0x9E3779B97F4A7C15ull) ^ uint64_t(die + 1); }
+[[noreturn]] static void die(const std::string& why) { std::printf("[FAIL] link: %s\n", why.c_str()); std::fflush(stdout); std::_Exit(1); }
 
-struct Die {
-    std::vector<uint8_t> mem = std::vector<uint8_t>(SIZE), want = std::vector<uint8_t>(SIZE);
-    std::array<uint8_t, NREG> reg{}, reg_want{};
-    // the script: one register access at a time
-    struct Acc { bool wr; uint64_t a, v; uint8_t m; };
-    std::deque<Acc> q;
-    uint64_t last = 0;            // the last value read
-    std::vector<uint64_t> mheld, theld;
-    // state of the operation in progress
-    int st = 0;
-    bool pull = false, bad = false;
-    uint64_t src = 0, dst = 0, len = 0, roff = 0, bell = 0;
-    unsigned left = 0, pushes = 0, pulls = 0, bells = 0, wins = 0, refused = 0;
+struct Answer { uint64_t when; unsigned id; uint8_t d[64]; };
+struct Side {
+    std::vector<uint8_t> mem = std::vector<uint8_t>(0x10000), want = std::vector<uint8_t>(0x10000);
+    std::vector<Answer> owed;
+    int twait = -1;
+    bool req = false, we = false;
+    uint64_t addr = 0, data = 0;
+    // the random traffic
+    int state = 0;
+    bool pull = false, refused = false;
+    uint64_t off = 0, bell = 0, dmas = 0, no = 0, bytes = 0, reads = 0;
+    uint32_t src = 0, dst = 0, len = 0;
 };
+static Side S[2];
+static std::unique_ptr<Vlink_pair> t;
+static uint64_t cycle = 0;
+static bool fast = false;
+static unsigned noise = 0;                    // one flit in this many is damaged; 0: none
 
-static int fails = 0;
-static void bad(const char* what, uint64_t a = 0, uint64_t b = 0) {
-    if (++fails <= 10) std::printf("  FAIL %s (%llx, %llx)\n", what, (unsigned long long)a, (unsigned long long)b);
+static void issue(Side& s, bool we, uint64_t a, uint64_t d = 0) { s.req = true; s.we = we; s.addr = a; s.data = d; }
+
+// one clock; returns which dies' register accesses finished, their data in v
+static unsigned tick(uint64_t v[2]) {
+    t->s_req = 0; t->s_we = 0; t->m_acc = 0; t->t_ack = 0; t->m_rsp_valid = 0;
+    for (int p = 0; p < 2; ++p) {
+        Side& s = S[p];
+        t->s_req |= s.req << p; t->s_we |= s.we << p;
+        for (int k = 0; k < 2; ++k) { t->s_addr[2 * p + k] = uint32_t(s.addr >> (32 * k)); t->s_wdata[2 * p + k] = uint32_t(s.data >> (32 * k)); }
+        for (size_t i = 0; i < s.owed.size(); ++i)              // any answer that is due, not the oldest
+            if (s.owed[i].when <= cycle) {
+                t->m_rsp_valid |= 1 << p;
+                t->m_rsp_id = uint16_t((t->m_rsp_id & ~(63u << (6 * p))) | (s.owed[i].id << (6 * p)));
+                std::memcpy(&t->m_rsp_line[16 * p], s.owed[i].d, 64);
+                s.owed.erase(s.owed.begin() + long(i));
+                break;
+            }
+    }
+    t->inj = 0;
+    if (noise) for (int p = 0; p < 2; ++p) if (rnd(noise) == 0) t->inj |= (1 + rnd(9)) << (4 * p);
+    t->eval();
+    for (int p = 0; p < 2; ++p) {
+        Side& s = S[p];
+        if (((t->m_req >> p) & 1) && (fast || rnd(4))) {
+            t->m_acc |= 1 << p;
+            const uint64_t a = (uint64_t(t->m_addr[2 * p + 1]) << 32 | t->m_addr[2 * p]) - BASE;
+            if (a >= 0x10000 || (a & 63)) die("memory address out of range");
+            if ((t->m_we >> p) & 1) {
+                for (int b = 0; b < 64; ++b)
+                    if ((t->m_lmask[2 * p + b / 32] >> (b % 32)) & 1) s.mem[a + b] = uint8_t(t->m_wline[16 * p + b / 4] >> (8 * (b % 4)));
+            } else {
+                Answer w; w.when = cycle + (fast ? 8 : 1 + rnd(60)); w.id = (t->m_id >> (6 * p)) & 63;
+                std::memcpy(w.d, &s.mem[a], 64);
+                s.owed.push_back(w);
+            }
+        }
+        if ((t->t_req >> p) & 1) {
+            if (s.twait < 0) s.twait = int(rnd(12));
+            if (s.twait-- == 0) {
+                t->t_ack |= 1 << p;
+                const uint64_t x = reg_value(p, uint64_t(t->t_off[2 * p + 1]) << 32 | t->t_off[2 * p]);
+                t->t_rdata[2 * p] = uint32_t(x); t->t_rdata[2 * p + 1] = uint32_t(x >> 32);
+            }
+        }
+    }
+    t->eval();
+    const unsigned ack = t->s_ack;
+    for (int p = 0; p < 2; ++p) v[p] = uint64_t(t->s_rdata[2 * p + 1]) << 32 | t->s_rdata[2 * p];
+    t->clk = 1; t->eval();
+    t->clk = 0; t->eval();
+    ++cycle;
+    return ack;
+}
+// one register access of die p, with the other die idle
+static uint64_t access(int p, bool we, uint64_t a, uint64_t d = 0) {
+    uint64_t v[2];
+    issue(S[p], we, a, d);
+    for (int i = 0; i < 20000; ++i)
+        if ((tick(v) >> p) & 1) { S[p].req = false; return v[p]; }
+    die("a register access never ended");
+}
+static uint64_t dma(int p, bool pull, uint64_t src, uint64_t dst, uint64_t len) {
+    access(p, true, REGS + 0x100, BASE + src);
+    access(p, true, REGS + 0x108, BASE + dst);
+    access(p, true, REGS + 0x110, len);
+    access(p, true, REGS + 0x118, 1 | (uint64_t(pull) << 1) | (uint64_t(1 - p) << 4));
+    uint64_t s;
+    while (!((s = access(p, false, REGS + 0x118)) & 2)) {}
+    return (s >> 2) & 1;
+}
+static void region(int p, int r, uint32_t base, uint32_t limit, unsigned perm) {
+    access(p, true, REGS + 0x200 + 32 * r, BASE + base);
+    access(p, true, REGS + 0x208 + 32 * r, BASE + limit);
+    access(p, true, REGS + 0x210 + 32 * r, perm | (1u << (4 + 1 - p)));
+}
+
+// the previous access of die p finished with value v: check it, start the next
+static void next(int p, uint64_t v) {
+    Side &s = S[p], &o = S[1 - p];
+    switch (s.state) {
+    case 0: {                                                 // choose a transfer
+        s.pull = rnd(2);
+        s.refused = rnd(8) == 0;
+        s.len = uint32_t(rnd(4) ? 1 + rnd(3000) : 1 + rnd(64));
+        const uint32_t room = AREA - 3072;
+        s.src = uint32_t(rnd(room / 64) * 64);
+        s.dst = uint32_t(rnd(room / 64) * 64) + (s.pull ? AREA : 2 * AREA);
+        // a pull from the peer's write-only area or a closed one, a push into its read-only area or a closed one
+        if (s.refused && s.pull) s.src += rnd(2) ? 2 * AREA : 3 * AREA;
+        if (s.refused && !s.pull) s.dst += rnd(2) ? AREA : 0;
+        if (s.refused && !s.pull && s.dst < 3 * AREA) s.dst -= 2 * AREA;
+        issue(s, true, REGS + 0x100, BASE + s.src); s.state = 1; break;
+    }
+    case 1: issue(s, true, REGS + 0x108, BASE + s.dst); s.state = 2; break;
+    case 2: issue(s, true, REGS + 0x110, s.len); s.state = 3; break;
+    case 3: {
+        Side &from = s.pull ? o : s, &to = s.pull ? s : o;
+        if (!s.refused) std::memcpy(&to.want[s.dst], &from.mem[s.src], s.len);
+        issue(s, true, REGS + 0x118, 1 | (uint64_t(s.pull) << 1) | (uint64_t(1 - p) << 4)); s.state = 4; break;
+    }
+    case 5:                                                   // DMA status
+        if (v & 2) {
+            Side& to = s.pull ? s : o;
+            const uint32_t a = s.pull ? AREA : 2 * AREA;
+            if (((v >> 2) & 1) != s.refused) die(s.refused ? "a refused DMA reported success" : "DMA error");
+            if (std::memcmp(&to.mem[a], &to.want[a], AREA)) die("memory differs from the model after a DMA");
+            if (std::memcmp(&to.mem[0], &to.want[0], AREA) || std::memcmp(&to.mem[3 * AREA], &to.want[3 * AREA], AREA)) die("a protected area changed");
+            s.dmas++; s.no += s.refused; s.bytes += s.refused ? 0 : s.len;
+            s.bell = rng();
+            issue(s, true, REGS + 0x20 + 8 * (1 - p), s.bell); s.state = 7; break;
+        }
+        [[fallthrough]];
+    case 4:                                                   // running: poll, or read a peer register
+        if (rnd(3)) { issue(s, false, REGS + 0x118); s.state = 5; }
+        else { s.off = rnd(512) * 8; issue(s, false, 0x40000000ull + 0x10000000ull * (1 - p) + s.off); s.state = 6; }
+        break;
+    case 6:
+        if (v != reg_value(1 - p, s.off)) die("wrong register value through the window");
+        s.reads++; s.state = 4; next(p, 0); break;
+    case 7:                                                   // a window read behind the doorbell: it has landed
+        s.off = 0; issue(s, false, 0x40000000ull + 0x10000000ull * (1 - p)); s.state = 8; break;
+    case 8:
+        if ((uint64_t(t->mbox_o[2 * p + 1]) << 32 | t->mbox_o[2 * p]) != s.bell) die("doorbell payload lost");
+        s.state = 0; next(p, 0); break;
+    }
 }
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
-    unsigned seed = 1, ops = 1500;
-    std::string name = "link";
+    uint64_t seed = 1, n = 400;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a.rfind("+seed=", 0) == 0) seed = unsigned(std::stoul(a.substr(6)));
-        else if (a.rfind("+ops=", 0) == 0) ops = unsigned(std::stoul(a.substr(5)));
-        else if (a.rfind("+name=", 0) == 0) name = a.substr(6);
+        if (a.rfind("+seed=", 0) == 0) seed = std::stoull(a.substr(6));
+        if (a.rfind("+n=", 0) == 0) n = std::stoull(a.substr(3));
     }
-    std::mt19937_64 rng(seed);
-    auto top = std::make_unique<Vlink_pair>();
-    Die d[2];
-    for (auto& x : d) {
-        for (auto& b : x.mem) b = uint8_t(rng());
-        x.want = x.mem;
-        x.left = ops;
-    }
-    top->up = 1;
-    top->rst_n = 0; top->clk = 0; top->eval();
-    for (int i = 0; i < 4; ++i) { top->clk = 1; top->eval(); top->clk = 0; top->eval(); }
-    top->rst_n = 1;
+    rng.seed(seed);
+    for (auto& s : S) { for (auto& b : s.mem) b = uint8_t(rng()); s.want = s.mem; }
+    t = std::make_unique<Vlink_pair>();
+    t->rst_n = 0; t->cut = 0;
+    for (int i = 0; i < 6; ++i) { t->clk = !t->clk; t->eval(); }
+    t->clk = 0; t->rst_n = 1;
 
-    uint64_t cycle = 0;
-    unsigned grant = 40;
-    auto step = [&]() {
-        uint8_t req = 0, we = 0;
-        for (int p = 0; p < 2; ++p)
-            if (!d[p].q.empty()) {
-                const auto& c = d[p].q.front();
-                req |= uint8_t(1 << p);
-                we |= uint8_t(c.wr << p);
-                top->s_addr[p] = c.a; top->s_wdata[p] = c.v; top->s_wmask[p] = c.m;
-            }
-        top->s_req = req; top->s_we = we;
-        top->clk = 0; top->m_gnt = 0; top->t_ack = 0; top->eval();
-        uint8_t mg = 0, tg = 0;
-        for (int p = 0; p < 2; ++p) {
-            Die& x = d[p];
-            if ((top->m_req >> p) & 1) {
-                const bool w = (top->m_we >> p) & 1;
-                const uint64_t a = top->m_addr[p];
-                std::vector<uint64_t> now{w, a, w ? uint64_t(top->m_lmask[p]) : 0};
-                for (int i = 0; w && i < 16; ++i) now.push_back(top->m_wline[p][i]);
-                if (!x.mheld.empty() && x.mheld != now) bad("memory request changed", a, x.mheld[1]);
-                x.mheld = now;
-                if ((a & 63) || a < RAM || a >= RAM + SIZE) { bad("memory access outside RAM", a); mg |= uint8_t(1 << p); }
-                else if (rng() % 100 < grant) {
-                    mg |= uint8_t(1 << p);
-                    uint8_t* l = &x.mem[a - RAM];
-                    if (w) {
-                        for (int i = 0; i < 64; ++i)
-                            if ((top->m_lmask[p] >> i) & 1) l[i] = uint8_t(top->m_wline[p][i / 4] >> (8 * (i % 4)));
-                    } else std::memcpy(&top->m_rline[p][0], l, 64);
-                }
-            } else if (!x.mheld.empty()) bad("memory request withdrawn");
-            if ((top->t_req >> p) & 1) {
-                const bool w = (top->t_we >> p) & 1;
-                const uint64_t o = top->t_off[p];
-                std::vector<uint64_t> now{w, o, top->t_wdata[p], top->t_wmask[p]};
-                if (!x.theld.empty() && x.theld != now) bad("register request changed", o);
-                x.theld = now;
-                if (o + 8 > NREG) { bad("register access outside the die", o); tg |= uint8_t(1 << p); }
-                else if (rng() % 100 < grant) {
-                    tg |= uint8_t(1 << p);
-                    if (w) {
-                        for (int i = 0; i < 8; ++i)
-                            if ((top->t_wmask[p] >> i) & 1) x.reg[o + i] = uint8_t(top->t_wdata[p] >> (8 * i));
-                    } else { uint64_t v; std::memcpy(&v, &x.reg[o], 8); top->t_rdata[p] = v; }
-                }
-            } else if (!x.theld.empty()) bad("register request withdrawn");
-        }
-        top->m_gnt = mg; top->t_ack = tg;
-        top->eval();
-        const uint8_t ack = top->s_ack & req;
-        for (int p = 0; p < 2; ++p) {
-            if ((mg >> p) & 1) d[p].mheld.clear();
-            if ((tg >> p) & 1) d[p].theld.clear();
-            if ((ack >> p) & 1) { d[p].last = top->s_rdata[p]; d[p].q.pop_front(); }
-        }
-        top->clk = 1; top->eval();
-        ++cycle;
-    };
+    uint64_t v[2];
+    auto train = [&] { const uint64_t t0 = cycle; while (t->up != 3) { tick(v); if (cycle - t0 > 5000) die("the link does not train"); } return cycle - t0; };
+    const uint64_t trained = train();
 
-    auto wr = [&](Die& x, uint64_t a, uint64_t v, uint8_t m = 0xFF) { x.q.push_back({true, a, v, m}); };
-    auto rd = [&](Die& x, uint64_t a) { x.q.push_back({false, a, 0, 0xFF}); };
-    // the peer's landing area for pushes (quarter 0), or this die's for pulls (1)
-    auto landed = [&](Die& at, int quarter, const char* what) {
-        const size_t o = size_t(quarter) * Q;
-        for (size_t i = o; i < o + Q; ++i)
-            if (at.mem[i] != at.want[i]) { bad(what, i, at.mem[i]); return; }
-    };
-    auto start_dma = [&](Die& x) {
-        wr(x, REGS + 0x100, x.src); wr(x, REGS + 0x108, x.dst); wr(x, REGS + 0x110, x.len);
-        const int peer = &x == &d[0] ? 1 : 0;
-        wr(x, REGS + 0x118, 1 | (x.pull ? 2 : 0) | uint64_t(peer) << 4);
-    };
-
-    // Each die runs operations one after another; the two dies' operations
-    // overlap freely. x.st is where the current one is.
-    enum { IDLE, DMA_SEEN, WIN_READ, WIN_DMA, BELL_WAIT };
-    auto advance = [&](int p) {
-        Die &x = d[p], &y = d[1 - p];
-        const uint64_t win = WIN + uint64_t(1 - p) * 0x10000000;
-        if (!x.q.empty()) return;
-        switch (x.st) {
-        case IDLE: {
-            if (!x.left) return;
-            --x.left;
-            const unsigned k = unsigned(rng() % 100);
-            if (k < 75) {
-                x.pull = rng() & 1;
-                x.len = rng() % 4 ? 1 + rng() % 700 : 64 * (1 + rng() % 8);
-                const uint64_t a = 64 * (rng() % ((Q - 1024) / 64)), b = 64 * (rng() % ((Q - 1024) / 64));
-                x.src = RAM + (x.pull ? 3 : 2) * Q + a;
-                x.dst = RAM + (x.pull ? 1 : 0) * Q + b;
-                x.bad = k < 6;
-                if (x.bad) {                            // the far end of it is outside the peer's memory
-                    (x.pull ? x.src : x.dst) = RAM + SIZE + 64 * (rng() % 4);
-                    ++x.refused;
-                } else {
-                    Die& to = x.pull ? x : y;
-                    const Die& from = x.pull ? y : x;
-                    std::memcpy(&to.want[x.dst - RAM], &from.mem[x.src - RAM], x.len);
-                    ++(x.pull ? x.pulls : x.pushes);
-                }
-                start_dma(x);
-                if (rng() & 1) {                        // use the window while it runs
-                    x.roff = 8 * (rng() % (NREG / 8));
-                    // at any point of it, so its answer mixes with the DMA's
-                    for (unsigned n = unsigned(rng() % 80); n; --n) rd(x, REGS + 0x118);
-                    rd(x, win + x.roff);
-                    x.st = WIN_DMA;
-                    break;
-                }
-                rd(x, REGS + 0x118);
-                x.st = DMA_SEEN;
-            } else {
-                x.roff = 8 * (rng() % (NREG / 8 + 2));  // sometimes past the end
-                x.bad = x.roff >= NREG;
-                for (unsigned n = unsigned(rng() % 4); n; --n) {
-                    const uint64_t v = rng();
-                    const uint8_t m = uint8_t(rng());
-                    wr(x, win + x.roff, v, m);
-                    for (int i = 0; i < 8 && !x.bad; ++i)
-                        if ((m >> i) & 1) y.reg_want[x.roff + i] = uint8_t(v >> (8 * i));
-                }
-                x.refused += x.bad;
-                ++x.wins;
-                rd(x, win + x.roff);
-                x.st = WIN_READ;
-            }
-            break;
-        }
-        case WIN_READ:
-        case WIN_DMA: {
-            uint64_t v = ~0ull;
-            if (x.st == WIN_DMA || !x.bad) std::memcpy(&v, &y.reg_want[x.roff], 8);
-            if (x.last != v) bad("window read", x.last, v);
-            if (x.st == WIN_READ) { x.st = IDLE; break; }
-            rd(x, REGS + 0x118);
-            x.st = DMA_SEEN;
-            break;
-        }
-        case DMA_SEEN:
-            if (x.last & 1) { rd(x, REGS + 0x118); break; }
-            if (!(x.last & 2) || bool(x.last & 4) != x.bad) bad("DMA status", x.last, x.bad);
-            landed(x.pull ? x : y, x.pull ? 1 : 0, x.pull ? "memory after a pull" : "memory after a push");
-            if (rng() & 1) { x.st = IDLE; break; }
-            // ring, and look on the other side as its software would
-            x.bell = rng();
-            ++x.bells;
-            wr(x, REGS + 0x20 + 8 * uint64_t(1 - p), x.bell);
-            x.st = BELL_WAIT;
-            break;
-        case BELL_WAIT:
-            if ((top->irq >> (1 - p)) & 1) {
-                if (y.q.empty()) {                      // the peer's port is free: read its mailbox through it
-                    const uint64_t keep = y.last;
-                    rd(y, REGS + 0x40 + 8 * uint64_t(p));
-                    while (!y.q.empty()) step();
-                    if (y.last != x.bell) bad("mailbox", y.last, x.bell);
-                    wr(y, REGS + 0x08, 1ull << p);
-                    while (!y.q.empty()) step();
-                    y.last = keep;
-                    x.st = IDLE;
-                }
-            }
-            break;
-        }
-    };
-    for (int p = 0; p < 2; ++p) wr(d[p], REGS + 0x10, 0xF);          // doorbells interrupt
-    const uint64_t limit = uint64_t(ops) * 20000;
-    while (cycle < limit && (d[0].left || d[1].left || d[0].st || d[1].st || !d[0].q.empty() || !d[1].q.empty())) {
-        advance(0);
-        advance(1);
-        step();
-        if (cycle % 4000 == 0) grant = unsigned(4 + rng() % 97);
-    }
-    if (cycle >= limit) bad("traffic did not finish", uint64_t(d[0].st), uint64_t(d[1].st));
-    grant = 100;
-    for (int i = 0; i < 400; ++i) step();
+    // closed after reset
     for (int p = 0; p < 2; ++p) {
-        if (d[p].mem != d[p].want) bad("final memory", uint64_t(p));
-        if (d[p].reg != d[p].reg_want) bad("final registers", uint64_t(p));
-        rd(d[p], REGS + 0x08);
-        step();
-        if (bool(d[p].last & 0x40) != (d[1 - p].refused != 0)) bad("refused-access flag", d[p].last, d[1 - p].refused);
-        if (d[p].last & 0x8F) bad("unexpected event", d[p].last);
+        if (!dma(p, false, 0, 2 * AREA, 256) || !dma(p, true, 0, AREA, 256)) die("memory is open after reset");
+        if (access(p, false, 0x40000000ull + 0x10000000ull * (1 - p) + 8) != ~0ull) die("registers are open after reset");
+        if (S[0].mem != S[0].want || S[1].mem != S[1].want) die("a refused access changed memory");
+    }
+    for (int p = 0; p < 2; ++p) {
+        if (!(access(p, false, REGS + 8) & 0x40)) die("a refused access was not reported");
+        if (access(p, false, REGS + 0x60) != BASE + 2 * AREA) die("wrong fault address");
+        region(p, 0, 0, AREA, 1);                 // source: read
+        region(p, 5, 2 * AREA, 3 * AREA, 2);      // landing: write
+        access(p, true, REGS + 0x18, 1u << (1 - p));
+        // a locked region cannot be changed
+        region(p, 7, 0, 0, 0x100);
+        region(p, 7, 0, 4 * AREA, 3);
+        if (access(p, false, REGS + 0x2E8) != BASE) die("a locked region was changed");
     }
 
-    // rate: an 8 KB push, memory answering at once
-    Die& a = d[0];
-    a.pull = false; a.src = RAM + 2 * Q; a.dst = RAM; a.len = Q / 2;
-    std::memcpy(&d[1].want[0], &a.mem[2 * Q], Q / 2);
-    start_dma(a);
-    while (!a.q.empty()) step();
-    const uint64_t t0 = cycle;
-    auto finish = [&]() {
-        do { rd(a, REGS + 0x118); while (!a.q.empty()) step(); } while ((a.last & 1) && cycle - t0 < 500000);
-        return a.last;
-    };
-    if (finish() & 5) bad("long push", a.last);
-    const double rate = double(Q / 2) / double(cycle - t0);
-    landed(d[1], 0, "memory after the long push");
+    uint64_t last = cycle;
+    noise = 40;
+    next(0, 0); next(1, 0);
+    while (S[0].dmas < n || S[1].dmas < n) {
+        const unsigned ack = tick(v);
+        for (int p = 0; p < 2; ++p)
+            if ((ack >> p) & 1 && S[p].req) {
+                S[p].req = false;
+                const uint64_t before = S[0].dmas + S[1].dmas;
+                next(p, v[p]);
+                if (S[0].dmas + S[1].dmas != before) last = cycle;
+            }
+        if (cycle - last > 100000) die("no progress: deadlock");
+    }
+    std::printf("[PASS] link, random traffic both ways: %llu DMAs (%llu refused, as they should be), %llu bytes, %llu window reads;\n       %u damaged flits, %u replays, trained in %llu cycles\n",
+                (unsigned long long)(S[0].dmas + S[1].dmas), (unsigned long long)(S[0].no + S[1].no),
+                (unsigned long long)(S[0].bytes + S[1].bytes), (unsigned long long)(S[0].reads + S[1].reads),
+                t->n_bad, t->n_replay, (unsigned long long)trained);
+    if (t->n_bad < 100 || t->n_replay < 100) die("the noise did not reach the link");
+    noise = 0;
 
-    // the link goes down in the middle: the DMA ends with an error, the window reads all ones
-    start_dma(a);
-    for (int i = 0; i < 60; ++i) step();
-    top->up = 0;
-    if ((finish() & 7) != 6) bad("DMA over a dead link", a.last);
-    rd(a, WIN + 0x10000000);
-    while (!a.q.empty()) step();
-    if (a.last != ~0ull) bad("window over a dead link", a.last);
+    // let both dies finish what they are doing
+    for (int p = 0; p < 2; ++p) while (S[p].req) if ((tick(v) >> p) & 1) S[p].req = false;
+    for (int p = 0; p < 2; ++p) while (access(p, false, REGS + 0x118) & 1) {}
 
-    std::printf("link %-5s %u pushes, %u pulls, %u doorbells, %u window tests, %u refused, %llu cycles; push %.1f bytes/cycle: %s\n",
-                name.c_str(), d[0].pushes + d[1].pushes, d[0].pulls + d[1].pulls, d[0].bells + d[1].bells,
-                d[0].wins + d[1].wins, d[0].refused + d[1].refused, (unsigned long long)cycle, rate, fails ? "FAIL" : "PASS");
-    return fails ? 1 : 0;
+    fast = true;
+    double rate[2];
+    for (int pull = 0; pull < 2; ++pull) {
+        const uint64_t t0 = cycle;
+        if (dma(0, pull, 0, pull ? AREA : 2 * AREA, AREA)) die("long DMA failed");
+        rate[pull] = double(AREA) / double(cycle - t0);
+        if (std::memcmp(&S[pull ? 0 : 1].mem[pull ? AREA : 2 * AREA], &S[pull ? 1 : 0].mem[0], AREA)) die("long DMA copied wrong data");
+    }
+    std::printf("[PASS] link, 16 KB copy, start to finish: push %.1f, pull %.1f bytes per cycle\n", rate[0], rate[1]);
+    // 32 lines (2 KB) in flight over the longest round trip here, about 80 cycles, are 25 bytes per cycle
+    if (rate[0] < 40 || rate[1] < 24) die("too slow");
+
+    // the link dies in the middle of a copy: an error, not a hang, and the port works afterwards
+    for (int pull = 0; pull < 2; ++pull) {
+        access(0, true, REGS + 0x100, BASE); access(0, true, REGS + 0x108, BASE + (pull ? AREA : 2 * AREA)); access(0, true, REGS + 0x110, AREA);
+        access(0, true, REGS + 0x118, 1 | (uint64_t(pull) << 1) | (1u << 4));
+        for (int i = 0; i < 60; ++i) tick(v);
+        t->cut = 1;
+        uint64_t s; const uint64_t t0 = cycle;
+        while (!((s = access(0, false, REGS + 0x118)) & 2)) if (cycle - t0 > 50000) die("hung after the link died");
+        if (!(s & 4)) die("no error after the link died");
+        if (access(0, false, 0x50000000ull) != ~0ull) die("window read over a dead link");
+        for (int i = 0; i < 300; ++i) tick(v);
+        t->cut = 0;
+        train();
+        if (dma(0, pull, 0, pull ? AREA : 2 * AREA, AREA)) die("DMA after the link came back failed");
+        if (std::memcmp(&S[pull ? 0 : 1].mem[pull ? AREA : 2 * AREA], &S[pull ? 1 : 0].mem[0], AREA)) die("wrong data after the link came back");
+    }
+    std::printf("[PASS] link dies in the middle of a push and of a pull: error reported, next copy right\n");
+    t.reset();
+    return 0;
 }

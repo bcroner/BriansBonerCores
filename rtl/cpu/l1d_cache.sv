@@ -13,6 +13,10 @@
 // was accepted, before that write. (Otherwise a stream of writes to a line,
 // such as other cores spinning on an AMO, could starve a load from it.)
 //
+// Loads that run out of order (load_unit.sv) have two lookup ports of their own.
+// They do not wait here for a miss: the unit gets the line from the L2, and it is
+// installed through the fill ports.
+//
 // Atomics (LR, SC, AMOs) bypass the cache: they go to the bus as one
 // transaction with their funct5 (bus_atom_o / bus_amo_o) and are performed at
 // memory; the answer is the old value (LR, AMO) or the SC result.
@@ -35,10 +39,20 @@ module l1d_cache
     input  logic [63:0]   addr_i,
     input  logic [1:0]    size_i,
     input  logic [63:0]   wdata_i,
+    input  logic [7:0]    wmask_i,      // not 0: a write of these bytes, already in their lanes (addr_i: a doubleword)
     input  logic          atom_i,       // LR / SC / AMO (we_i is 0)
     input  logic [4:0]    amo_i,        // its funct5
     output logic          ready_o,
     output logic [63:0]   rdata_o,      // aligned doubleword containing addr_i
+
+    // Lookups for loads that run out of order, answered in the same cycle
+    input  logic [1:0][63:0]  l_pa_i,
+    output logic [1:0]        l_hit_o,
+    output logic [1:0][63:0]  l_data_o,      // aligned doubleword
+    // Lines for them; valid only if they are what memory holds in this cycle
+    input  logic [1:0]        f_valid_i,
+    input  logic [1:0][63:0]  f_addr_i,
+    input  logic [1:0][511:0] f_line_i,
 
     // Cluster bus
     output logic          bus_req_o,
@@ -84,7 +98,7 @@ module l1d_cache
             2'd2:    mask = 8'h0F;
             default: mask = 8'hFF;
         endcase
-        mask = mask << addr_i[2:0];
+        mask = wmask_i != '0 ? wmask_i : mask << addr_i[2:0];
     end
 
     // the transaction the core asks for this cycle
@@ -148,6 +162,14 @@ module l1d_cache
         end
     end
 
+    always_comb
+        for (int n = 0; n < 2; n++) begin
+            logic [IB-1:0] li;
+            li          = l_pa_i[n][6 +: IB];
+            l_hit_o[n]  = valid[li] && tag[li] == l_pa_i[n][63 -: TB];
+            l_data_o[n] = data[li][l_pa_i[n][5:3]*64 +: 64];
+        end
+
     wire [IB-1:0] ci = cur_addr[6 +: IB];
     wire [TB-1:0] ct = cur_addr[63 -: TB];
     // a write elsewhere touches the line being refilled
@@ -171,6 +193,17 @@ module l1d_cache
             p_wdata  <= '0;
             p_wmask  <= '0;
         end else begin
+            for (int k = 0; k < int'(SNOOP_K); k++)
+                if (snoop_valid_i[k]) begin
+                    logic [IB-1:0] si;
+                    si = snoop_addr_i[k][6 +: IB];
+                    if (valid[si] && tag[si] == snoop_addr_i[k][63 -: TB])
+                        for (int b = 0; b < 8; b++)
+                            if (snoop_wmask_i[k][b])
+                                data[si][snoop_addr_i[k][5:3]*64 + b*8 +: 8] <= snoop_wdata_i[k][b*8 +: 8];
+                end
+            if (inval_valid_i && valid[inval_addr_i[6 +: IB]] && tag[inval_addr_i[6 +: IB]] == inval_addr_i[63 -: TB])
+                valid[inval_addr_i[6 +: IB]] <= 1'b0;
             if (bus_req_o && bus_gnt_i) begin
                 pend     <= 1'b0;
                 p_poison <= 1'b0;
@@ -192,17 +225,13 @@ module l1d_cache
                 end
                 if (touch) p_poison <= 1'b1;
             end
-            for (int k = 0; k < int'(SNOOP_K); k++)
-                if (snoop_valid_i[k]) begin
-                    logic [IB-1:0] si;
-                    si = snoop_addr_i[k][6 +: IB];
-                    if (valid[si] && tag[si] == snoop_addr_i[k][63 -: TB])
-                        for (int b = 0; b < 8; b++)
-                            if (snoop_wmask_i[k][b])
-                                data[si][snoop_addr_i[k][5:3]*64 + b*8 +: 8] <= snoop_wdata_i[k][b*8 +: 8];
+            // a new line comes last: it wins over a store to the line it replaces
+            for (int n = 0; n < 2; n++)
+                if (f_valid_i[n]) begin
+                    valid[f_addr_i[n][6 +: IB]] <= 1'b1;
+                    tag[f_addr_i[n][6 +: IB]]   <= f_addr_i[n][63 -: TB];
+                    data[f_addr_i[n][6 +: IB]]  <= f_line_i[n];
                 end
-            if (inval_valid_i && valid[inval_addr_i[6 +: IB]] && tag[inval_addr_i[6 +: IB]] == inval_addr_i[63 -: TB])
-                valid[inval_addr_i[6 +: IB]] <= 1'b0;
         end
     end
 
