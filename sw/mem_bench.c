@@ -10,6 +10,8 @@ static uint64_t f[N] __attribute__((aligned(4096)));
 static uint32_t next_[N / 8][16] __attribute__((aligned(4096)));
 static uint64_t c[N] __attribute__((aligned(4096)));
 
+static uint64_t w[N] __attribute__((aligned(4096)));
+
 static void line(const char* w, uint64_t cold, uint64_t warm, uint64_t n) {
     puts_("  "); puts_(w); puts_(": "); putu(cold * 100 / n); puts_(" / "); putu(warm * 100 / n); puts_("\n");
 }
@@ -30,6 +32,31 @@ int main(uint64_t hart) {
     t2 = *MTIME;
     line("read, add, write back    ", t1 - t0, t2 - t1, N);
     for (int i = 0; i < N; ++i) s += c[i] != 6;
+    for (int k = 0; k < 2; ++k) {
+        t0 = *MTIME; for (int i = 0; i < N; ++i) ((volatile uint64_t*)w)[i] = (uint64_t)i; __asm__ volatile("fence");
+        if (k) line("write 64-bit words       ", t1, *MTIME - t0, N); else t1 = *MTIME - t0;
+    }
+    for (int k = 0; k < 2; ++k) {
+        t0 = *MTIME; for (int i = 0; i < N; ++i) ((volatile uint8_t*)w)[i] = (uint8_t)i; __asm__ volatile("fence");
+        if (k) line("write bytes              ", t1, *MTIME - t0, N); else t1 = *MTIME - t0;
+    }
+    // eight registers saved and restored around a little work, as a function call does
+    for (int k = 0; k < 2; ++k) {
+        volatile uint64_t* q = (volatile uint64_t*)w + 512 * (k + 1);
+        uint64_t v = 1;
+        t0 = *MTIME;
+        for (int i = 0; i < 2048; ++i) { q[0] = v; q[1] = v; q[2] = v; q[3] = v; v += 1; v += q[0] ^ q[1]; v ^= q[2] ^ q[3]; }
+        if (k) line("save and restore 4 words ", t1, *MTIME - t0, 2048); else t1 = *MTIME - t0;
+        s += v != v;
+    }
+    // a counter in memory: each round needs the store of the last one
+    for (int k = 0; k < 2; ++k) {
+        volatile uint64_t* q = (volatile uint64_t*)w + 8 * (k + 1);
+        *q = 0; t0 = *MTIME;
+        for (int i = 0; i < 2048; ++i) *q = *q + 1;
+        if (k) line("a counter in memory      ", t1, *MTIME - t0, 2048); else t1 = *MTIME - t0;
+        s += *q != 2048;
+    }
     // random order: the index is computed, not loaded, so it is known early
     t0 = *MTIME;
     for (uint32_t i = 0, k = 1; i < 2048; ++i) { k = k * 1103515245u + 12345u; s += ((volatile uint64_t*)f)[(k >> 8) % N]; }

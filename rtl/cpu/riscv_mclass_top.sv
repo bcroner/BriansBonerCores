@@ -37,6 +37,7 @@ module riscv_mclass_top
     output logic [XLEN-1:0]         daddr_o,
     output logic [1:0]              dsize_o,
     output logic [XLEN-1:0]         dwdata_o,
+    output logic [7:0]              dwmask_o,       // not 0: a write of these bytes of a doubleword, in their lanes
     output logic                    damo_o,
     output logic [4:0]              damo_f5_o,
     input  logic                    dready_i,
@@ -59,10 +60,6 @@ module riscv_mclass_top
     input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
     input  logic                    inval_valid_i,
     input  logic [63:0]             inval_addr_i,
-    // a line the core will probably load soon (physical, in RAM, permitted)
-    output logic                    pf_valid_o,
-    output logic [63:0]             pf_addr_o,
-
     input  logic                    irq_msip_i,
     input  logic                    irq_mtip_i,
     input  logic                    irq_meip_i,
@@ -98,25 +95,30 @@ module riscv_mclass_top
     logic [1:0]      t_fill_lvl;
     logic            fb_iwalk;
 
-    logic            touch_v, id_hit;
     // loads that run out of order
-    logic [1:0][63:0] ldu_va;
-    logic [1:0]       ldu_req, ldu_hit, ld_v, ld_wr;
-    logic [1:0][43:0] ldu_ppn;
-    logic [1:0][7:0]  ldu_perm;
+    logic [3:0][63:0] ldu_va;
+    logic [3:0]       ldu_req, ldu_hit;
+    logic [1:0]       ld_v, ld_wr;
+    logic [3:0][43:0] ldu_ppn;
+    logic [3:0][7:0]  ldu_perm;
+    // the store buffer, and the ROB head's own accesses
+    localparam int unsigned CNB = $clog2(DECODE_WIDTH + 1);
+    logic [DECODE_WIDTH-1:0] st_rdy;
+    logic [CNB-1:0]   st_ret, ld_ret, st_fp_k;
+    logic             st_fp, sb_empty, sb_req;
+    logic [63:0]      st_fp_data, sb_addr, sb_data;
+    logic [7:0]       sb_mask;
+    logic             h_req, h_we, h_amo;
+    logic [63:0]      h_addr, h_wdata;
+    logic [1:0]       h_size;
     logic [1:0][ROB_IDX_BITS-1:0]     ld_rob;
     logic [1:0][LQ_BITS-1:0]          ld_lq;
     logic [1:0][PHYS_REG_BITS-1:0]    ld_prd;
     logic [1:0][XLEN-1:0]             ld_data;
     logic [LQ_ENTRIES-1:0]            lq_stale, lq_free;
     logic [LQ_ENTRIES-1:0][XLEN-1:0]  lq_value;
-    logic                             sq_ok, hd_take, st_pop, ld_wrong;
+    logic                             sq_ok, hd_take, st_pop;
     logic [ROB_IDX_BITS-1:0]          hd_rob;
-    logic [XLEN-1:0]                  ld_wrong_pc;
-    logic [NUM_ALU-1:0]               agu_lost;
-    logic [XLEN-1:0] touch_va;
-    logic [43:0]     id_ppn;
-    logic [7:0]      id_perm;
 
     tlb_sv39 u_tlb (
         .clk        (clk),
@@ -134,10 +136,6 @@ module riscv_mclass_top
         .b_hit_o    (ib_hit),
         .b_ppn_o    (ib_ppn),
         .b_perm_o   (ib_perm),
-        .d_va_i     (touch_va),
-        .d_hit_o    (id_hit),
-        .d_ppn_o    (id_ppn),
-        .d_perm_o   (id_perm),
         .l_req_i    (ldu_req),
         .l_va_i     (ldu_va),
         .l_hit_o    (ldu_hit),
@@ -211,32 +209,11 @@ module riscv_mclass_top
         .ok_o  (pmp_all_ok)
     );
 
-    // ---------------- early load addresses -> prefetch hints ----------------
-    logic [63:0] touch_pa;
-    logic [1:0]  touch_ep;
-    logic        touch_xl, touch_ok, touch_pmp;
-    assign touch_ep = (mprv && priv == 2'd3) ? mpp : priv;
-    assign touch_xl = (satp[63:60] == 4'd8) && (touch_ep != 2'd3);
-    assign touch_pa = touch_xl ? {8'd0, id_ppn, touch_va[11:0]} : touch_va;
-    always_comb begin
-        touch_ok = touch_v && touch_pmp && touch_pa >= RAM_BASE && touch_pa < RAM_BASE + RAM_BYTES &&
-                   (!touch_xl || (touch_va[63:39] == {25{touch_va[38]}} && id_hit &&
-                                  pte_allows(id_perm, ACC_LOAD, touch_ep, sum, mxr)));
-    end
-    pmp_check u_pmp_touch (
-        .cfg_i (pmp_cfg),
-        .addr_i(pmp_addr),
-        .pa_i  (touch_pa),
-        .len_i (13'd64),
-        .priv_i(touch_ep),
-        .acc_i (ACC_LOAD),
-        .ok_o  (touch_pmp)
-    );
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) pf_valid_o <= 1'b0;
-        else        pf_valid_o <= touch_ok;
-    always_ff @(posedge clk)
-        if (touch_ok) pf_addr_o <= {touch_pa[63:6], 6'd0};
+    // ---------------- translation of loads and stores before they reach the ROB head ----------------
+    logic [1:0]  ls_ep;
+    logic        ls_xl;
+    assign ls_ep = (mprv && priv == 2'd3) ? mpp : priv;
+    assign ls_xl = (satp[63:60] == 4'd8) && (ls_ep != 2'd3);
 
     logic imem2_need;
     assign imem_en_o   = fetch_ok;
@@ -492,12 +469,14 @@ module riscv_mclass_top
                 .clk(clk), .rst_n(rst_n), .flush_i(flush),
                 .disp_valid_i(disp_valid), .disp_uop_i(disp_uop), .disp_rob_i(disp_rob), .sq_ok_o(sq_ok),
                 .agu_valid_i(alu_valid), .agu_uop_i(alu_uop), .agu_rob_i(alu_rob), .agu_prd_i(alu_prd),
-                .agu_wb_i(alu_wb), .agu_lost_o(agu_lost),
+                .agu_wb_i(alu_wb),
                 .ld_v_o(ld_v), .ld_wr_o(ld_wr), .ld_rob_o(ld_rob), .ld_lq_o(ld_lq), .ld_prd_o(ld_prd),
                 .ld_data_o(ld_data), .stale_o(lq_stale), .value_o(lq_value),
                 .hd_take_i(hd_take), .hd_rob_i(hd_rob), .free_i(lq_free), .st_pop_i(st_pop),
-                .wrong_i(ld_wrong), .wrong_pc_i(ld_wrong_pc),
-                .xl_i(touch_xl), .ep_i(touch_ep), .sum_i(sum), .mxr_i(mxr), .tlb_fill_i(t_fill),
+                .st_rdy_o(st_rdy), .st_ret_i(st_ret), .ld_ret_i(ld_ret), .st_fp_i(st_fp), .st_fp_k_i(st_fp_k), .st_fp_data_i(st_fp_data),
+                .sb_empty_o(sb_empty), .sb_req_o(sb_req), .sb_addr_o(sb_addr), .sb_data_o(sb_data), .sb_mask_o(sb_mask),
+                .sb_gnt_i(sb_req && dready_i),
+                .xl_i(ls_xl), .ep_i(ls_ep), .sum_i(sum), .mxr_i(mxr), .tlb_fill_i(t_fill),
                 .tlb_req_o(ldu_req), .tlb_va_o(ldu_va), .tlb_hit_i(ldu_hit), .tlb_ppn_i(ldu_ppn), .tlb_perm_i(ldu_perm),
                 .pmp_cfg_i(pmp_cfg), .pmp_addr_i(pmp_addr),
                 .l1_pa_o(l1_pa_o), .l1_hit_i(l1_hit_i), .l1_data_i(l1_data_i),
@@ -507,43 +486,35 @@ module riscv_mclass_top
                 .snoop_valid_i(snoop_valid_i), .snoop_addr_i(snoop_addr_i), .snoop_wmask_i(snoop_wmask_i),
                 .inval_valid_i(inval_valid_i), .inval_addr_i(inval_addr_i)
             );
-            // loads that found the load queue full at least have their lines fetched
-            logic [NUM_ALU-1:0] t_v;
-            logic [XLEN-1:0]    t_va [NUM_ALU];
-            always_comb
-                for (int p = 0; p < int'(NUM_ALU); p++) begin
-                    t_v[p]  = agu_lost[p];
-                    t_va[p] = alu_wb[p].result;
-                end
-            load_touch u_touch (
-                .clk       (clk),
-                .rst_n     (rst_n),
-                .flush_i   (flush),
-                .ld_valid_i(t_v),
-                .ld_va_i   (t_va),
-                .valid_o   (touch_v),
-                .va_o      (touch_va)
-            );
         end else begin : gen_no_loads
             assign {sq_ok, ld_v, ld_wr, ld_rob, ld_lq, ld_prd, ld_data} = {1'b1, {($bits(ld_v) + $bits(ld_wr) +
                     $bits(ld_rob) + $bits(ld_lq) + $bits(ld_prd) + $bits(ld_data)){1'b0}}};
+            assign {st_rdy, sb_req, sb_addr, sb_data, sb_mask} = '0;
+            assign sb_empty = 1'b1;
             assign lq_stale = '0;
             assign lq_value = '0;
-            assign agu_lost = '0;
             assign ldu_req  = '0;
             assign ldu_va   = '0;
             assign l1_pa_o  = '0;
             assign e_req_o  = 1'b0;
             assign e_addr_o = '0;
-            wire unused_ld = &{1'b0, agu_lost, ldu_hit, ldu_ppn, ldu_perm, lq_free, hd_take, hd_rob, st_pop, ld_wrong, ld_wrong_pc,
+            wire unused_ld = &{1'b0, ls_xl, ls_ep, sum, mxr, st_ret, ld_ret, st_fp, st_fp_k, st_fp_data, ldu_hit, ldu_ppn, ldu_perm, lq_free, hd_take, hd_rob, st_pop,
                                l1_hit_i, l1_data_i, e_take_i, e_nack_i, e_nack_addr_i, ans_v_i, ans_ok_i, ans_addr_i,
                                ans_line_i, snoop_valid_i, snoop_addr_i, snoop_wmask_i, inval_valid_i, inval_addr_i};
-            assign touch_v  = 1'b0;
-            assign touch_va = '0;
         end
     endgenerate
 
-    rob_640 #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A)) u_rob (
+    // The data port belongs to the store buffer until that is empty; only then does
+    // the ROB head ask for it.
+    assign dreq_o   = sb_req || h_req;
+    assign dwe_o    = sb_req || h_we;
+    assign daddr_o  = sb_req ? sb_addr : h_addr;
+    assign dsize_o  = sb_req ? 2'd3    : h_size;
+    assign dwdata_o = sb_req ? sb_data : h_wdata;
+    assign dwmask_o = sb_req ? sb_mask : 8'd0;
+    assign damo_o   = !sb_req && h_amo;
+
+    rob_640 #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .EXT_A(EXT_A), .STBUF(OOO_LOADS)) u_rob (
         .clk           (clk),
         .rst_n         (rst_n),
         .hart_id_i     (hart_id_i),
@@ -566,8 +537,13 @@ module riscv_mclass_top
         .hd_rob_o      (hd_rob),
         .lq_free_o     (lq_free),
         .st_pop_o      (st_pop),
-        .ld_wrong_o    (ld_wrong),
-        .ld_wrong_pc_o (ld_wrong_pc),
+        .st_rdy_i      (st_rdy),
+        .sb_empty_i    (sb_empty),
+        .st_ret_o      (st_ret),
+        .ld_ret_o      (ld_ret),
+        .st_fp_o       (st_fp),
+        .st_fp_k_o     (st_fp_k),
+        .st_fp_data_o  (st_fp_data),
         .cm_valid_o    (cm_valid),
         .cm_has_rd_o   (cm_has_rd),
         .cm_rd_o       (cm_rd),
@@ -581,14 +557,14 @@ module riscv_mclass_top
         .cm_wb_data_o  (cm_wb_data),
         .flush_o       (flush),
         .redirect_pc_o (redirect_pc),
-        .dreq_o        (dreq_o),
-        .dwe_o         (dwe_o),
-        .daddr_o       (daddr_o),
-        .dsize_o       (dsize_o),
-        .dwdata_o      (dwdata_o),
-        .damo_o        (damo_o),
+        .dreq_o        (h_req),
+        .dwe_o         (h_we),
+        .daddr_o       (h_addr),
+        .dsize_o       (h_size),
+        .dwdata_o      (h_wdata),
+        .damo_o        (h_amo),
         .damo_f5_o     (damo_f5_o),
-        .dready_i      (dready_i),
+        .dready_i      (dready_i && !sb_req),
         .drdata_i      (drdata_i),
         .irq_msip_i    (irq_msip_i),
         .irq_mtip_i    (irq_mtip_i),

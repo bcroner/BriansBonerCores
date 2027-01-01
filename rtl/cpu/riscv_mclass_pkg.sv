@@ -42,12 +42,12 @@ package riscv_mclass_pkg;
 `ifdef BRV_LQ
     localparam int unsigned LQ_ENTRIES = `BRV_LQ;
 `else
-    localparam int unsigned LQ_ENTRIES = 64;     // loads done or on their way before retirement (power of 2)
+    localparam int unsigned LQ_ENTRIES = 128;    // loads done or on their way before retirement (power of 2)
 `endif
 `ifdef BRV_SQ
     localparam int unsigned SQ_ENTRIES = `BRV_SQ;
 `else
-    localparam int unsigned SQ_ENTRIES = 64;     // stores between dispatch and retirement (power of 2)
+    localparam int unsigned SQ_ENTRIES = 64;     // stores between dispatch and their write, store buffer included (power of 2)
 `endif
     localparam int unsigned LQ_BITS       = $clog2(LQ_ENTRIES);
 

@@ -103,7 +103,7 @@ VSIM     = $(VERILATOR) -Wall -Wno-fatal --cc --exe --build -j $(J) -O3 --x-assi
 RV_CFLAGS = -mabi=lp64 -mcmodel=medany -O2 -nostdlib -nostartfiles -ffreestanding -fno-builtin \
             -Wl,--no-warn-rwx-segments -Isw -Isw/libc_shim -T sw/link.ld
 AGI_PROGS := hello smp_demo rzn_test kb_test
-CPU_PROGS := hello smp_demo coh_test l2_test load_test amo_test priv_test
+CPU_PROGS := hello smp_demo coh_test l2_test load_test store_test amo_test priv_test
 $(B)/sw/agi/%.elf: sw/%.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
 	@mkdir -p $(@D)
 	$(RV_PREFIX)gcc -march=rv64imc_zicsr_zifencei -DNUM_HARTS=4 $(RV_CFLAGS) sw/crt0.S $< -o $@

@@ -8,8 +8,10 @@ F, D, C, PMP and the in-core page-table walker come from the controller core of
 bcroner/BriansSupercompute, which grew out of this one; the multi-cycle memory
 bus, the atomics and the coherent L1s are this repository's.
 
-Loads, stores, atomics, CSRs and floating point are performed in order at the
-ROB head, so everything stays precise.
+Atomics, device accesses, CSRs and floating point are performed in order at the
+ROB head. On the CPU die loads run ahead of it and stores are written after it
+(below); on the AGI die, which has no L2, both are performed there too. Either
+way everything stays precise.
 
 ## Privilege and CSRs (`rob_640.sv`)
 
@@ -36,9 +38,9 @@ ROB head, so everything stays precise.
 ## Virtual memory (`tlb_sv39.sv`, and the walker in `rob_640.sv`)
 
 - One 16-entry fully associative TLB for 4 KB, 2 MB and 1 GB pages, with ports
-  for fetch, for the second half of an instruction that crosses a page, and for
-  the ROB head.
-- Data addresses are translated at the head. On a miss the walker reads the
+  for fetch, for the second half of an instruction that crosses a page, for the
+  ROB head, and for two loads and two stores on their way to it.
+- On a miss the walker, at the ROB head, reads the
   PTEs through the L1D, which the store snoops keep current.
 - Fetch does not walk. When it cannot translate its pc it sends a marker down
   the pipeline; at the head the marker walks, then fetch starts again. So a
@@ -59,37 +61,59 @@ length. A 32-bit instruction may run into the next cache line or page: the L1I
 has a second port for its upper half, and both halves are translated and
 checked on their own.
 
-## Loads (`load_unit.sv`; CPU die)
+## Loads and stores (`load_unit.sv`; CPU die)
 
-A load runs as soon as its address is known, up to two per cycle, and its
-value goes to the instructions that wait for it. Up to 64 loads can be done or on
-their way before they retire, and finished ones retire ten per cycle with
-everything else. Stores, atomics and device accesses still run in program
-order at the ROB head.
+**Loads** run as soon as their address is known, up to two per cycle, and their
+values go to the instructions that wait for them. Up to 128 loads can be done or on
+their way before they retire.
 
-What makes that safe is one rule: every write performed on the die passes on the
-snoop lanes, and each finished load is compared with them until it retires. If
-its bytes were written, by an older store of this core or by anybody else, the
-ROB performs the load again at the head; if the value changed, everything
-younger starts over. So each load retires with the value it would have got at
-that moment, and memory accesses appear in program order. That is stronger than
-RISC-V asks for, and fences need nothing extra.
+**Stores** are translated and checked as soon as their address is known, also two
+per cycle. They retire without waiting for memory, in the same groups of ten
+as everything else (one FP store per group), and stay in the 64-entry store
+queue until they are written: the retired part of that queue is the store
+buffer. It is emptied in program order, one write per cycle. Up to eight
+neighbours that write the same doubleword go as one write.
 
-Loads wait for an older store that is known to overlap them. Loads that ran
-too early once also wait for older stores whose address is not known yet (a table
-of 1,024 bits, by pc, cleared every 262,144 cycles). There is no store-to-load
-forwarding: the load reads the data after the store has been performed.
+**Forwarding.** A load looks at all older stores in the queue. If the youngest one
+that overlaps it holds all its bytes, the load takes them from there. If that
+store holds only some of them, the load waits until it is written. Addresses are
+compared as physical ones, so two virtual addresses of one word work.
 
-A load that is misaligned, outside RAM or not allowed is left to the ROB head,
-which takes the trap or does the device access. Changing SUM, MXR, MPRV or MPP
-now restarts the instructions after it, since loads behind it may have run
-under the old rules. As in every core that runs loads early, loads on a
+Two checks keep early loads right; a load that fails one is read again at the
+ROB head, and if the value changed, everything younger starts over:
+
+- Every write performed on the die passes on the snoop lanes, and finished
+  loads are compared with them until they retire.
+- When a store's address becomes known, the younger loads that went ahead are
+  compared with it before that store may retire.
+
+A load that once went ahead of a store it needed waits the next time for the store
+that is as many stores back (a table of 1,024 entries by pc, cleared every
+262,144 cycles).
+
+**Memory order.** Loads stay in order with each other, and so do stores. What is new
+with the store buffer is that **a load may pass an older store to another
+address**, as on x86 (total store order). RISC-V allows that and more, so correct
+RISC-V software is unaffected, but code that used to get away without a fence
+between a store and a later load now needs one. `FENCE` with W before and R after,
+atomics, device accesses, page-table walks, `FENCE.I`, `SFENCE.VMA` and writes to
+`satp` wait until the buffer is empty.
+
+A load or store that is misaligned, outside RAM or not allowed is left to the ROB
+head, which takes the trap or does the device access. Changing SUM, MXR, MPRV or
+MPP restarts the instructions after it, since those behind it may have been
+checked under the old rules. As in every core that runs loads early, loads on a
 mispredicted path leave traces in the caches that a timing side channel can see.
 
-`sw/load_test.c` checks this on 8 cores: loads of all sizes that pass
-overlapping stores, four litmus tests without fences, and data under a lock. With
-the comparison taken out of the RTL it reports thousands of wrong values and
-hundreds of forbidden results.
+Two programs check this on 8 cores. `sw/load_test.c`: loads that pass overlapping
+stores, litmus tests, and data under a lock. `sw/store_test.c`: every store size
+against every load size, also through two virtual addresses of one word; FP
+stores; a full buffer; and litmus tests in which a load must be seen to pass a
+store without a fence, and must never with one. Six versions of the RTL with one
+rule broken on purpose were tried, and each fails: no check when a store's address
+becomes known, `FENCE` that does not wait, forwarding from a store that holds only
+some of the bytes, comparing virtual addresses only, joining stores to different
+words, and (before this unit had a store buffer) no comparison with the snoop lanes.
 
 ## The private L2 (`l2_cache.sv`; CPU die)
 
@@ -100,16 +124,23 @@ the next line. A line that anybody writes while its read is in flight is not
 kept, and is not given to a load that came after the write.
 
 `make cpu-bench`, one core, 16 memory channels with 100 cycles of latency,
-cycles per access. "In order" is the core before loads ran out of order, with 8
-misses in flight:
+cycles per element. "Early loads" is the core with out-of-order loads but without
+the store buffer:
 
-| | from memory: no L2 | L2, in order | **now** | second pass: no L2 (from the L3) | L2, in order | **now** |
-|---|---|---|---|---|---|---|
-| 64-bit words in sequence | 16.1 | 3.3 | **1.9** | 3.4 | 3.3 | **1.0** |
-| one word per line | 108 | 44 | **8.2** | 6.0 | 5.0 | **1.0** |
-| read, add, write back | 18.1 | 5.3 | **3.7** | 5.4 | 5.3 | **2.0** |
-| random, address computed | 70 | 29 | **5.8** | 5.8 | 5.0 | **5.0** |
-| pointer chase (starts in the L3) | 9.0 | 12.0 | **11.0** | 9.0 | 8.0 | **8.0** |
+| | from memory: early loads | **now** | second pass, from the L2: early loads | **now** |
+|---|---|---|---|---|
+| 64-bit words in sequence | 1.9 | **1.9** | 1.0 | **1.0** |
+| one word per line | 8.1 | **8.2** | 1.0 | **1.0** |
+| read, add, write back | 3.7 | **3.8** | 2.0 | **1.0** |
+| write 64-bit words | 2.0 | **1.0** | 2.0 | **1.0** |
+| write bytes | 2.0 | **1.0** | 2.0 | **1.0** |
+| save four words, work, restore them | 10.9 | **8.0** | 10.9 | **8.0** |
+| add one to a counter in memory | 5.0 | **4.0** | 5.0 | **4.0** |
+| random, address computed | 5.8 | **5.8** | 5.0 | **5.0** |
+| pointer chase (starts in the L3) | 11.0 | **11.0** | 8.0 | **8.0** |
+
+The same loops on the first core, which did all of it in order, took 3.3, 44,
+5.3 (the first three), 29 and 12 (the last two) cycles from memory.
 
 A pointer chase cannot overlap its loads, so it gains nothing; coming from the
 L3 it pays 2 cycles for the L2 lookup. Random reads that hit are held
@@ -156,6 +187,7 @@ crossbar (`cpu_xbar.sv`):
 | the same without rv64ua | AGI die | pass |
 | `priv_test` | CPU die | pass: PLIC in the M context, threshold masking; delegation to S-mode; Sv39 with superpages and a 3-level walk; an A-bit fault fixed and retried; an unmapped page; a PLIC interrupt in the S context under translation; ECALL back to M |
 | `load_test` | CPU die, 8 harts | pass: no wrong value, no forbidden order |
+| `store_test` | CPU die, 8 harts | pass: forwarding, aliases, a full buffer, fences |
 | `amo_test` | CPU die, 8 harts | pass: AMOADD, an LR/SC lock, an AMOSWAP lock, AMOADD.W on both words of a doubleword, AMOOR / AMOMAX / AMOMINU |
 
 `amo_test` found a livelock, now fixed. While seven cores spin on an AMO, the
@@ -166,7 +198,8 @@ from it.
 
 ## Not yet
 
-- Store-to-load forwarding, and more than one store per cycle: stores retire alone.
+- More than one write per cycle out of the store buffer, and taking a load's bytes
+  from several stores at once.
 - Vectors (V), and out-of-order floating point: FP instructions wait for the
   ROB head, so FP code runs at one operation per cycle at best.
 - ASIDs, and hardware A/D updates.

@@ -71,8 +71,8 @@ module riscv_soc_tile
     logic [4:0]      damo_op;
     logic [XLEN-1:0] daddr, dwdata, drdata;
     logic [1:0]      dsize;
-    logic            branch_flush, pf_valid;
-    logic [63:0]     pf_addr;
+    logic [7:0]      dwmask;
+    logic            branch_flush;
     logic [XLEN-1:0] recover_pc;
     // loads that run out of order
     logic [1:0][63:0]  l1_pa, l1_data, ans_addr;
@@ -100,6 +100,7 @@ module riscv_soc_tile
         .daddr_o       (daddr),
         .dsize_o       (dsize),
         .dwdata_o      (dwdata),
+        .dwmask_o      (dwmask),
         .damo_o        (damo),
         .damo_f5_o     (damo_op),
         .dready_i      (dready),
@@ -121,8 +122,6 @@ module riscv_soc_tile
         .snoop_wmask_i (snoop_wmask_i),
         .inval_valid_i (inval_valid_i),
         .inval_addr_i  (inval_addr_i),
-        .pf_valid_o    (pf_valid),
-        .pf_addr_o     (pf_addr),
         .irq_msip_i    (irq_msip_i),
         .irq_mtip_i    (irq_mtip_i),
         .irq_meip_i    (irq_meip_i),
@@ -173,6 +172,7 @@ module riscv_soc_tile
         .addr_i       (daddr),
         .size_i       (dsize),
         .wdata_i      (dwdata),
+        .wmask_i      (dwmask),
         .atom_i       (damo),
         .amo_i        (damo_op),
         .ready_o      (dready),
@@ -213,7 +213,6 @@ module riscv_soc_tile
             .i_req(i_req), .i_addr(i_addr), .i_gnt(i_gnt), .i_rline(i_rline),
             .e_req(e_req), .e_addr(e_addr), .e_take(e_take), .e_nack(e_nack), .e_nack_addr(e_nack_addr),
             .e_v(ans_v), .e_ok(ans_ok), .e_v_addr(ans_addr), .e_line(ans_line),
-            .pf_valid(pf_valid), .pf_addr(pf_addr),
             .bus_req(bus_req_o), .bus_ord_d(ord_d), .bus_split(bus_split_o), .bus_id(bus_id_o),
             .bus_line(bus_line_o), .bus_addr(bus_addr_o), .bus_acc(bus_acc_i), .bus_gnt(bus_gnt_i),
             .bus_rdata(bus_rdata_i), .bus_rline(bus_rline_i),
@@ -266,7 +265,7 @@ module riscv_soc_tile
         assign e_nack_addr = '0;
         assign ans_addr    = '0;
         assign ans_line    = '0;
-        wire unused_l2 = &{1'b0, e_req, e_addr, pf_valid, pf_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
+        wire unused_l2 = &{1'b0, e_req, e_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
     end
     endgenerate
 

@@ -97,7 +97,8 @@ Parameters: `NUM_CORES` (at most 256), `NCH`, `L3_SETS`,
 | `coh_test` | 8 harts | token ring of 192 turns, 4 lines of false-shared bytes, 192 16-word messages; 0 errors |
 | `coh_test`, memory latency 1, 20, 100, 400 cycles | 8 harts, 2 lanes | 0 errors |
 | `coh_test`, one store lane | 8 harts, 1 lane | 0 errors |
-| `load_test` | 8 harts | loads that run out of order: aliasing stores, four litmus tests without fences, a lock; 0 errors |
+| `load_test` | 8 harts | loads that run out of order: aliasing stores, litmus tests, a lock; 0 errors |
+| `store_test` | 8 harts | store-to-load forwarding for all sizes, aliases, FP, a full buffer, what fences must stop; 0 errors |
 | `make l3-test` | one slice, 3 shapes, 3 seeds | 2.7 million random requests against a reference memory; up to 8 misses in flight |
 | `l2_test` | 8 harts | flags and data between cores under eviction and prefetch pressure; 0 errors |
 | `nvme_test` | hart 0 and the drive model | identify, queues, random reads and writes, INTx, MSI, DMA window; also with 1 beat in 300 damaged (`make cpu-nvme`) |
@@ -112,16 +113,13 @@ the time.
 ## What stands between this die and a Threadripper-class part
 
 The cores are RV64GC with supervisor mode, Sv39, PMP and a PLIC
-(`docs/CORE.md`), each with a 1 MiB L2 that keeps 16 misses in flight and loads
-that run out of order, and SMP Linux boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in
+(`docs/CORE.md`), each with a 1 MiB L2 that keeps 16 misses in flight loads
+that run out of order and a store buffer that forwards to them, and SMP Linux boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in
 order:
 
-1. **Stores.** They retire one at a time at the ROB head and go out one by one. A
-   store buffer that merges them, and forwarding from it to loads, is the next
-   bottleneck of ordinary code.
-2. **Directory coherence.** With write-back L2s the store broadcast gives way
+1. **Directory coherence.** With write-back L2s the store broadcast gives way
    to a directory at each L3 slice (MESI), which also removes the limit of
    `SNOOP_K` stores per cycle die-wide.
-3. **Out-of-order floating point, and vectors (V).** F and D are there, but at
+2. **Out-of-order floating point, and vectors (V).** F and D are there, but at
    the ROB head, one at a time. Workstation workloads are largely floating
    point.

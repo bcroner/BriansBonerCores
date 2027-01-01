@@ -4,9 +4,10 @@
 //                loads pass stores they should have waited for. Every value is
 //                compared with a copy kept in registers' order by the program
 //   2 litmus     message passing, store buffering, two reads of one word, and
-//                reads of independent writes, with no fences: the die performs
-//                memory accesses in program order, so the results that need a
-//                reordering must never be seen
+//                reads of independent writes. Loads and stores each keep their
+//                order with no fences; only store buffering needs one (a load may
+//                pass an older store that waits in the store buffer: store_test.c).
+//                The results that need another reordering must never be seen
 //   3 a lock     a counter that all harts increment under an LR/SC lock with
 //                acquire and release, next to data that must follow it
 #include "brv.h"
@@ -84,8 +85,8 @@ static uint64_t litmus(int h, uint64_t* round) {
             else { a = *(y + late(0, 3)); b = x[0]; bad += a == r && b != r; }
             break;
         case 1:                                           // store buffering
-            if (h == 0)      { x[0] = r; out[0][0] = y[0]; }
-            else if (h == 1) { y[0] = r; out[1][0] = x[0]; }
+            if (h == 0)      { x[0] = r; __asm__ volatile("fence"); out[0][0] = y[0]; }
+            else if (h == 1) { y[0] = r; __asm__ volatile("fence"); out[1][0] = x[0]; }
             break;
         case 2:                                           // two reads of one word: never new, then old
             if (h == 0) { x[0] = r; }
@@ -139,7 +140,7 @@ int main(void) {
     uint64_t s[3] = {0, 0, 0};
     for (int i = 0; i < N; ++i) for (int k = 0; k < 3; ++k) s[k] += errs[i][k];
     puts_("loads that pass stores: "); putu(s[0]); puts_(" wrong values ("); putu(t1 - t0); puts_(" cycles)\n");
-    puts_("litmus tests, no fences: "); putu(s[1]); puts_(" forbidden results\n");
+    puts_("litmus tests: "); putu(s[1]); puts_(" forbidden results\n");
     puts_("lock: count "); putu(cnt); puts_(", "); putu(s[2]); puts_(" torn\n");
     if (s[0] || s[1] || s[2] || cnt != 60 * N) fail(1);
     pass();

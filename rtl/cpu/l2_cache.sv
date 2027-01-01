@@ -9,9 +9,9 @@
 //            or as the line comes from the crossbar (e_v[1]). e_ok: the line is what
 //            memory holds in this cycle. e_nack: no miss slot free, or the read in
 //            flight is too old; ask again
-//   P side   lines the core is about to load (load_touch.sv): looked up and
-//            fetched, answered to nobody. A prefetch is a hint: it is dropped
-//            when the line is here, on its way, or no miss slot is free
+//   P        the line after an instruction miss: looked up and fetched, answered
+//            to nobody. It is dropped when the line is here, on its way, or no
+//            miss slot is free
 //
 // Pipeline: S0 choose, S1 tags, S2 data. A hit answers two cycles after the
 // request; lookups go on while misses are outstanding (hit under miss, miss
@@ -26,9 +26,8 @@
 //     kept, and a load that arrives after the write does not take it but
 //     asks again. A load that was already waiting takes it: it was performed
 //     when it was asked for, before that write.
-// The core performs its loads in program order, so that is what keeps
-// prefetched data in memory order: data is used only if no store to the line
-// has been accepted die-wide since it was read.
+// So data is used only if no store to the line has been accepted die-wide
+// since it was read.
 //
 // An in-flight line that is written before its read is accepted needs nothing:
 // the read will see the write.
@@ -37,7 +36,6 @@ module l2_cache #(
     parameter int unsigned SETS      = 2048,     // 2048 x 8 x 64 B = 1 MiB
     parameter int unsigned WAYS      = 8,
     parameter int unsigned NMSHR     = 16,
-    parameter int unsigned PFQ       = 8,        // prefetches waiting for a lookup
     parameter int unsigned SNOOP_K   = 1,
     parameter int unsigned IDB       = 6,        // width of a split read's id on the bus
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
@@ -69,9 +67,6 @@ module l2_cache #(
     output logic [1:0]        e_ok,
     output logic [1:0][63:0]  e_v_addr,
     output logic [1:0][511:0] e_line,
-    // prefetch hints (physical addresses in RAM)
-    input  logic          pf_valid,
-    input  logic [63:0]   pf_addr,
     // crossbar port; the L1D's store data and AMO code go there directly
     output logic          bus_req,
     output logic          bus_ord_d,             // the request is the L1D's own (store, atomic, device)
@@ -97,7 +92,6 @@ module l2_cache #(
     localparam int unsigned SB = $clog2(SETS);
     localparam int unsigned WB = (WAYS > 1) ? $clog2(WAYS) : 1;
     localparam int unsigned MB = $clog2(NMSHR);
-    localparam int unsigned QB = $clog2(PFQ);
     localparam int unsigned LAB = $clog2(RAM_BYTES) - 6;      // line address within RAM
     localparam int unsigned TB = LAB - SB;
     localparam int unsigned XB = SB + WB;                     // a slot: set, way
@@ -144,9 +138,6 @@ module l2_cache #(
     wire  d_look = d_req && d_line && !d_we && !d_atom;
     wire  i_look = i_req && in_ram(i_addr);
 
-    logic [PFQ-1:0][LAB-1:0] pq;
-    logic [QB:0]    pq_n;
-    logic [QB-1:0]  pq_h, pq_t;
     logic           nl_v;                                     // next line of an instruction miss
     logic [LAB-1:0] nl_l;
 
@@ -163,14 +154,12 @@ module l2_cache #(
             if (d_look && dst == R_IDLE)      begin s0_op = O_D; s0_l = ln(d_addr); end
             else if (i_look && ist == R_IDLE) begin s0_op = O_I; s0_l = ln(i_addr); end
             else if (e_req)                   begin s0_op = O_E; s0_l = ln(e_addr); end
-            else if (pq_n != '0)              begin s0_op = O_P; s0_l = pq[pq_h]; end
             else if (nl_v)                    begin s0_op = O_P; s0_l = nl_l; end
             else s0_v = 1'b0;
         end
     end
     assign e_take = s0_v && s0_op == O_E;
-    wire pq_pop = s0_v && s0_op == O_P && pq_n != '0;
-    wire nl_pop = s0_v && s0_op == O_P && pq_n == '0;
+    wire nl_pop = s0_v && s0_op == O_P;
 
     // ---------------- S1: tags ----------------
     logic           s1_v;
@@ -262,14 +251,13 @@ module l2_cache #(
 
     // ---------------- state ----------------
     wire own_store = d_req && d_we && ord && sel_d && bus_gnt;
-    wire pf_take   = pf_valid && !pq_n[QB];
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             valid <= '0;
             rr    <= '0;
             mv <= '0; msent <= '0; mpois <= '0; mwd <= '0; mwi <= '0; mwe <= '0; ml <= '0;
             dst <= R_IDLE; ist <= R_IDLE;
-            pq <= '0; pq_n <= '0; pq_h <= '0; pq_t <= '0; nl_v <= 1'b0; nl_l <= '0;
+            nl_v <= 1'b0; nl_l <= '0;
             s1_v <= 1'b0; s1_op <= O_D; s1_l <= '0; s1_id <= '0; s1_data <= '0;
             s2_d <= 1'b0; s2_i <= 1'b0; s2_e <= 1'b0; s2_old <= 1'b0; s2_l <= '0; s2_slot <= '0;
             o_busy <= 1'b0; o_d <= 1'b0;
@@ -278,10 +266,6 @@ module l2_cache #(
             if (bus_gnt && ord)  o_busy <= 1'b0;
             else if (ord)        begin o_busy <= 1'b1; o_d <= sel_d; end
 
-            // prefetch queue
-            if (pf_take) begin pq[pq_t] <= ln(pf_addr); pq_t <= pq_t + 1'b1; end
-            if (pq_pop)  pq_h <= pq_h + 1'b1;
-            pq_n <= pq_n + (QB+1)'(pf_take) - (QB+1)'(pq_pop);
             if (nl_pop)  nl_v <= 1'b0;
 
             // S0 -> S1

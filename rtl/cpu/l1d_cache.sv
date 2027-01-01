@@ -39,6 +39,7 @@ module l1d_cache
     input  logic [63:0]   addr_i,
     input  logic [1:0]    size_i,
     input  logic [63:0]   wdata_i,
+    input  logic [7:0]    wmask_i,      // not 0: a write of these bytes, already in their lanes (addr_i: a doubleword)
     input  logic          atom_i,       // LR / SC / AMO (we_i is 0)
     input  logic [4:0]    amo_i,        // its funct5
     output logic          ready_o,
@@ -97,7 +98,7 @@ module l1d_cache
             2'd2:    mask = 8'h0F;
             default: mask = 8'hFF;
         endcase
-        mask = mask << addr_i[2:0];
+        mask = wmask_i != '0 ? wmask_i : mask << addr_i[2:0];
     end
 
     // the transaction the core asks for this cycle
