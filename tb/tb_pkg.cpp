@@ -1,13 +1,16 @@
 // Package testbench (Verilator): all four dies and their links.
 //
-//   Vbonercores_pkg +cpu=host.elf [+agi=firmware.elf] [+hbmlat=N] [+maxcycles=N]
+//   Vbonercores_pkg +cpu=host.elf [+agi=firmware.elf] [+maxcycles=N]
 //
-// The CPU and AGI dies each get their own memory model (one queue per
-// pseudo-channel, in order, +hbmlat cycles) with their own program in it, as
-// their boot loaders would leave it. The host program ends the run through the
+// Every die gets its own DRAM, one model per pseudo-channel, and the CPU die an
+// NVMe drive (tb/nvme_device.hpp); the CPU and AGI dies' hold their programs, as their boot
+// loaders would leave them. The host program ends the run through the
 // CPU die's test-status device. Console output of the AGI die is marked.
 #include "Vbonercores_pkg.h"
 #include "verilated.h"
+
+#include "dram.hpp"
+#include "nvme_device.hpp"
 
 #include <array>
 #include <cstdio>
@@ -29,12 +32,14 @@ static uint64_t field(const uint32_t* w, unsigned lo, unsigned n) {
     return v;
 }
 
-struct Pending { uint64_t ready; uint32_t tag; Line data; };
-
+// one die's memory: a DRAM model per pseudo-channel (tb/dram.hpp), which checks the
+// controllers' commands against the timing rules
 struct Memory {
-    std::unordered_map<uint64_t, Line> lines;
-    std::array<std::deque<Pending>, NCH> q;
+    std::array<Dram, NCH> ch;
+    static constexpr unsigned CW = 330;                 // bits of dram_cmd_t
 
+    Memory() { for (auto& c : ch) c.row_bits = CAW - 8; }
+    Line& line(uint64_t n) { Dram& d = ch[n % NCH]; return d.lines[d.where(n / NCH)]; }
     bool load(const std::string& path) {
         std::ifstream f(path, std::ios::binary);
         std::vector<char> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -47,59 +52,60 @@ struct Memory {
             const uint64_t off = rd(p + 8, 8), pa = rd(p + 24, 8), n = rd(p + 32, 8);
             for (uint64_t k = 0; k < n; ++k) {
                 const uint64_t a = pa + k - RAM_BASE;
-                reinterpret_cast<uint8_t*>(lines[a >> 6].data())[a & 63] = uint8_t(b.at(size_t(off + k)));
+                reinterpret_cast<uint8_t*>(line(a >> 6).data())[a & 63] = uint8_t(b.at(size_t(off + k)));
             }
         }
         return true;
     }
-
-    // one die's memory ports; tags are at most 4 bits here
-    template <class V1, class VA, class VD, class VM, class VT, class R1, class RT, class RD>
-    void answer(uint64_t cycle, R1& rsp_valid, RT& rsp_tag, RD& rsp_rdata, unsigned tw) {
-        rsp_valid = 0;
-        for (unsigned c = 0; c < NCH; ++c)
-            if (!q[c].empty() && q[c].front().ready <= cycle) {
-                const Pending& p = q[c].front();
-                rsp_valid = R1(rsp_valid | (1u << c));
-                rsp_tag = RT((rsp_tag & ~(((1u << tw) - 1) << (c * tw))) | (p.tag << (c * tw)));
-                for (unsigned i = 0; i < 16; ++i) rsp_rdata[c * 16 + i] = p.data[i];
-            }
-    }
-    template <class V1, class VA, class VD, class VM, class VT, class R1>
-    void take(uint64_t cycle, uint64_t lat, const V1& valid, const V1& we, const VA& addr, const VD& wdata,
-              const VM& wmask, const VT& tag, unsigned tw, const R1& rsp_valid) {
+    // before the clock edge: the commands of this cycle
+    template <class C> void take(int64_t now, const C& cmd) {
         for (unsigned c = 0; c < NCH; ++c) {
-            if ((rsp_valid >> c) & 1) q[c].pop_front();
-            if (!((valid >> c) & 1)) continue;
-            Line& L = lines[field(addr.data(), c * CAW, CAW) * NCH + c];
-            if ((we >> c) & 1) {
-                uint8_t* d = reinterpret_cast<uint8_t*>(L.data());
-                for (unsigned i = 0; i < 64; ++i)
-                    if ((wmask[(c * 64 + i) / 32] >> ((c * 64 + i) % 32)) & 1)
-                        d[i] = uint8_t(wdata[c * 16 + i / 4] >> (8 * (i % 4)));
-            } else q[c].push_back({cycle + lat, uint32_t((tag >> (c * tw)) & ((1u << tw) - 1)), L});
+            const uint32_t* w = cmd.data();
+            const unsigned o = c * CW;
+            uint32_t data[8] = {};
+            DramCmd x;
+            const uint32_t top = uint32_t(field(w, o + 297, 2)), row = uint32_t(field(w, o + 327, 3));
+            x.wvalid = field(w, o + 288, 1);
+            x.ccmd = top; x.rcmd = row;
+            if (top) { x.col = unsigned(field(w, o + 289, 4)); x.cbank = unsigned(field(w, o + 293, 4)); }
+            if (row) { x.row = field(w, o + 299, 24); x.rbank = unsigned(field(w, o + 323, 4)); }
+            if (x.wvalid) {
+                for (unsigned i = 0; i < 8; ++i) data[i] = uint32_t(field(w, o + 32 * i, 32));
+                x.wmask = uint32_t(field(w, o + 256, 32));
+            }
+            x.wdata = data;
+            ch[c].step(now, x);
         }
+    }
+    // after it: the read data of the next one
+    template <class V, class D> void answer(int64_t now, V& valid, D& data) {
+        valid = 0;
+        for (unsigned c = 0; c < NCH; ++c)
+            if (const uint32_t* b = ch[c].read_beat(now)) {
+                valid = V(valid | (1u << c));
+                for (unsigned i = 0; i < 8; ++i) data[c * 8 + i] = b[i];
+            }
     }
 };
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     std::string cpu, agi;
-    uint64_t lat = 100, max_cycles = 20000000;
+    uint64_t max_cycles = 20000000;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a.rfind("+cpu=", 0) == 0) cpu = a.substr(5);
         else if (a.rfind("+agi=", 0) == 0) agi = a.substr(5);
-        else if (a.rfind("+hbmlat=", 0) == 0) lat = std::stoull(a.substr(8));
         else if (a.rfind("+maxcycles=", 0) == 0) max_cycles = std::stoull(a.substr(11));
     }
-    Memory mc, ma;
+    auto mem = std::make_unique<std::array<Memory, 4>>();
+    auto& [mc, ma, ms, mn] = *mem;
+    NvmeDevice drive;
+    for (size_t i = 0; i < drive.disk.size(); ++i) drive.disk[i] = uint8_t(i * 7 + (i >> 9));     // pkg_test.c knows this pattern
     if (!mc.load(cpu) || (!agi.empty() && !ma.load(agi))) { std::printf("cannot load the programs\n"); return 1; }
 
     auto top = std::make_unique<Vbonercores_pkg>();
-    constexpr unsigned CTW = 2, ATW = 3;              // $clog2(2 cores + 1), $clog2(4 RZN lanes + 3)
-    top->cpu_req_ready = (1u << NCH) - 1;
-    top->agi_req_ready = (1u << NCH) - 1;
+    top->mem_phy_ready = 1;
     top->rst_n = 0;
     for (int i = 0; i < 8; ++i) { top->clk = !top->clk; top->eval(); }
     top->clk = 0;
@@ -108,19 +114,17 @@ int main(int argc, char** argv) {
     bool pass = false, ended = false, line_start = true;
     uint64_t cycle = 0;
     for (; cycle < max_cycles && !ended; ++cycle) {
-        auto answer = [&](Memory& m, auto& v, auto& t, auto& d, unsigned tw) {
-            m.answer<int, int, int, int, int>(cycle, v, t, d, tw);
-        };
-        answer(mc, top->cpu_rsp_valid, top->cpu_rsp_tag, top->cpu_rsp_rdata, CTW);
-        answer(ma, top->agi_rsp_valid, top->agi_rsp_tag, top->agi_rsp_rdata, ATW);
         top->clk = 0;
         top->eval();
-        mc.take(cycle, lat, top->cpu_req_valid, top->cpu_req_we, top->cpu_req_addr, top->cpu_req_wdata,
-                top->cpu_req_wmask, top->cpu_req_tag, CTW, top->cpu_rsp_valid);
-        ma.take(cycle, lat, top->agi_req_valid, top->agi_req_we, top->agi_req_addr, top->agi_req_wdata,
-                top->agi_req_wmask, top->agi_req_tag, ATW, top->agi_rsp_valid);
+        const int64_t now = int64_t(cycle);
+        mc.take(now, top->cpu_mem_cmd); ma.take(now, top->agi_mem_cmd); ms.take(now, top->sc_mem_cmd); mn.take(now, top->arch_mem_cmd);
+        const NvmeDevice::Phy phy = drive.step(top->nvme_phy_tx.data(), top->nvme_phy_recover);
         top->clk = 1;
         top->eval();
+        mc.answer(now + 1, top->cpu_mem_rd_valid, top->cpu_mem_rd_data); ma.answer(now + 1, top->agi_mem_rd_valid, top->agi_mem_rd_data);
+        ms.answer(now + 1, top->sc_mem_rd_valid, top->sc_mem_rd_data); mn.answer(now + 1, top->arch_mem_rd_valid, top->arch_mem_rd_data);
+        top->nvme_phy_up = phy.up; top->nvme_phy_l0 = phy.l0; top->nvme_phy_rx_valid = phy.rx_valid;
+        for (size_t i = 0; i < 4; ++i) top->nvme_phy_rx[i] = phy.rx[i];
         if (top->cpu_tx_valid) { std::putchar(top->cpu_tx_data); std::fflush(stdout); }
         if (top->agi_tx_valid) {
             if (line_start) std::printf("[AGI die] ");

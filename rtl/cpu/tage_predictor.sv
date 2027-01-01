@@ -58,27 +58,45 @@ module tage_predictor
         endcase
     endfunction
 
+    // the newest `len` branches folded into 9 or 12 bits: history bit i goes to bit i mod 9 (12)
+    localparam int unsigned N9 = (GHIST_LEN + 8) / 9, N12 = (GHIST_LEN + 11) / 12;
+    function automatic logic [GHIST_LEN-1:0] newest(input logic [GHIST_LEN-1:0] h, input int unsigned len);
+        return len >= GHIST_LEN ? h : h & ~({GHIST_LEN{1'b1}} << len);
+    endfunction
     function automatic logic [8:0] fold9(input logic [GHIST_LEN-1:0] h, input int unsigned len);
-        logic [8:0] f;
+        logic [N9*9-1:0] m;
+        logic [8:0]      f;
+        m = (N9*9)'(newest(h, len));
         f = '0;
-        for (int i = 0; i < GHIST_LEN; i++) if (i < int'(len)) f[i % 9] = f[i % 9] ^ h[i];
+        for (int i = 0; i < int'(N9); i++) f = f ^ m[9*i +: 9];
         return f;
     endfunction
-
     function automatic logic [11:0] fold12(input logic [GHIST_LEN-1:0] h, input int unsigned len);
-        logic [11:0] f;
+        logic [N12*12-1:0] m;
+        logic [11:0]       f;
+        m = (N12*12)'(newest(h, len));
         f = '0;
-        for (int i = 0; i < GHIST_LEN; i++) if (i < int'(len)) f[i % 12] = f[i % 12] ^ h[i];
+        for (int i = 0; i < int'(N12); i++) f = f ^ m[12*i +: 12];
         return f;
     endfunction
 
-    function automatic logic [8:0] t_idx(input logic [XLEN-1:0] pc, input logic [GHIST_LEN-1:0] h, input int t);
-        return pc[10:2] ^ pc[19:11] ^ fold9(h, hist_len(t));
+    // both histories folded, per table (apart from their users: they change once per cycle)
+    logic [NT-1:0][8:0]  s9, a9;
+    logic [NT-1:0][11:0] s12, a12;
+    always_comb
+        for (int t = 0; t < NT; t++) begin
+            s9[t]  = fold9(spec_ghist, hist_len(t));
+            s12[t] = fold12(spec_ghist, hist_len(t));
+        end
+    always_comb
+        for (int t = 0; t < NT; t++) begin
+            a9[t]  = fold9(arch_ghist, hist_len(t));
+            a12[t] = fold12(arch_ghist, hist_len(t));
+        end
+    function automatic logic [8:0] t_idx(input logic [XLEN-1:0] pc, input logic [8:0] f);
+        return pc[10:2] ^ pc[19:11] ^ f;
     endfunction
-
-    function automatic logic [TAG_BITS-1:0] t_tag(input logic [XLEN-1:0] pc, input logic [GHIST_LEN-1:0] h, input int t);
-        logic [11:0] f;
-        f = fold12(h, hist_len(t));
+    function automatic logic [TAG_BITS-1:0] t_tag(input logic [XLEN-1:0] pc, input logic [11:0] f);
         return pc[13:2] ^ {f[10:0], 1'b0} ^ f;
     endfunction
 
@@ -88,8 +106,8 @@ module tage_predictor
         for (int t = 0; t < NT; t++) begin
             logic [8:0]          i;
             logic [TAG_BITS-1:0] g;
-            i = t_idx(pred_pc, spec_ghist, t);
-            g = t_tag(pred_pc, spec_ghist, t);
+            i = t_idx(pred_pc, s9[t]);
+            g = t_tag(pred_pc, s12[t]);
             if (tvalid[t][i] && tbl[t][i].tag == g) pred_taken = tbl[t][i].ctr[2];
         end
     end
@@ -142,8 +160,8 @@ module tage_predictor
 
         prov = -1;
         for (int t = 0; t < NT; t++) begin
-            ix[t]      = t_idx(pc, arch_ghist, t);
-            tg[t]      = t_tag(pc, arch_ghist, t);
+            ix[t]      = t_idx(pc, a9[t]);
+            tg[t]      = t_tag(pc, a12[t]);
             hit[t]     = tvalid[t][ix[t]] && tbl[t][ix[t]].tag == tg[t];
             tw_idx[t]  = ix[t];
             tw_data[t] = tbl[t][ix[t]];

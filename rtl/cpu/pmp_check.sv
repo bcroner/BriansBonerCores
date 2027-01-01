@@ -31,14 +31,17 @@ module pmp_check
         for (int i = 0; i < 16; i++) begin
             c    = cfg_i[i*8 +: 8];
             a    = {10'd0, addr_i[i*54 +: 54]};
-            prev = (i == 0) ? 64'd0 : {10'd0, addr_i[(i-1)*54 +: 54]};
-            m    = a ^ (a + 64'd1);              // NAPOT: trailing ones plus the first zero
-            case (c[4:3])
-                2'd1:    begin lo = prev << 2;       hi = a << 2;                end  // TOR
-                2'd2:    begin lo = a << 2;          hi = (a << 2) + 64'd4;      end  // NA4
-                2'd3:    begin lo = (a & ~m) << 2;   hi = ((a & ~m) + m + 64'd1) << 2; end  // NAPOT
-                default: begin lo = 64'd1;           hi = 64'd0;                 end  // OFF
-            endcase
+            {prev, m, lo, hi} = '0;
+            if (c[4:3] != 2'd0) begin
+                prev = (i == 0) ? 64'd0 : {10'd0, addr_i[(i-1)*54 +: 54]};
+                m    = a ^ (a + 64'd1);              // NAPOT: trailing ones plus the first zero
+                case (c[4:3])
+                    2'd1:    begin lo = prev << 2;       hi = a << 2;                end  // TOR
+                    2'd2:    begin lo = a << 2;          hi = (a << 2) + 64'd4;      end  // NA4
+                    2'd3:    begin lo = (a & ~m) << 2;   hi = ((a & ~m) + m + 64'd1) << 2; end  // NAPOT
+                    default: begin lo = 64'd1;           hi = 64'd0;                 end  // OFF
+                endcase
+            end
             if (!decided && c[4:3] != 2'd0 && pa_i < hi && pend > lo) begin
                 decided = 1'b1;
                 if (pa_i < lo || pend > hi)                 ok_o = 1'b0;   // partial match

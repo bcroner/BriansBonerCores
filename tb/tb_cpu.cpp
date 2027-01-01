@@ -18,6 +18,7 @@
 // +hbmlat cycles (default 100), one answer per cycle.
 #include "Vcpu_die.h"
 #include "verilated.h"
+#include "nvme_device.hpp"
 
 
 #include <array>
@@ -117,6 +118,9 @@ struct Result { bool pass = false; uint64_t cycles = 0; std::string why, uart; }
 
 static uint64_t g_progress = 0;
 static std::vector<std::string> g_type;
+static bool g_nvme = false;
+static unsigned g_noise = 0;
+static std::string g_disk;
 
 static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, bool verbose) {
     Result r;
@@ -129,6 +133,17 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
     uint64_t last_minstret = 0;
     size_t next_line = 0;
     std::deque<char> typing;
+    std::unique_ptr<NvmeDevice> drive;
+    if (g_nvme) {
+        drive = std::make_unique<NvmeDevice>();
+        drive->noise = g_noise;
+        if (!g_disk.empty()) {
+            std::ifstream f(g_disk, std::ios::binary);
+            std::vector<char> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            drive->disk.assign(b.begin(), b.end());
+            drive->disk.resize((drive->disk.size() + 511) & ~size_t(511));
+        }
+    }
     std::string tail;                       // the console line being printed
 
     constexpr unsigned CAW = 35 - 6 - __builtin_ctz(TB_NCH);   // 32 GB of HBM
@@ -176,6 +191,8 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
         }
         for (int c = 0; c < TB_NCH; ++c)
             if ((top->hbm_rsp_valid >> c) & 1) q[size_t(c)].pop_front();
+        NvmeDevice::Phy phy;
+        if (drive) phy = drive->step(top->phy_tx.data(), top->phy_recover);
         // writes entering the L3 at this edge: riscv-tests' tohost
         if (tohost)
             for (int c = 0; c < TB_NCH; ++c) {
@@ -195,6 +212,10 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
         top->clk = 1;
         top->eval();
         ++cycle;
+        if (drive) {                                    // changes after the edge, like everything registered
+            top->phy_up = phy.up; top->phy_l0 = phy.l0; top->phy_rx_valid = phy.rx_valid;
+            for (int i = 0; i < 4; ++i) top->phy_rx[i] = phy.rx[size_t(i)];
+        }
         for (int c = 0; c < TB_NCH; ++c) {
             if (q[size_t(c)].size() >= 64) top->hbm_req_ready &= ~(1u << c);
             else top->hbm_req_ready |= (1u << c);
@@ -210,6 +231,10 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
         }
         if (top->exit_valid) {
             r.pass = top->exit_code == 0;
+            if (drive && verbose)
+                std::printf("[drive] %llu commands, %llu read and %llu write requests, %llu damaged packets seen, %llu replays, %llu recoveries\n",
+                            (unsigned long long)drive->n_cmds, (unsigned long long)drive->n_reads, (unsigned long long)drive->n_writes,
+                            (unsigned long long)drive->n_bad, (unsigned long long)drive->n_replay, (unsigned long long)drive->n_recover);
             if (!r.pass) r.why = "test status reports failure code " + std::to_string(top->exit_code);
             r.cycles = cycle;
             return r;
@@ -246,6 +271,9 @@ int main(int argc, char** argv) {
             std::ifstream f(a.substr(6));
             for (std::string l; std::getline(f, l);) g_type.push_back(l);
         }
+        else if (a == "+nvme") g_nvme = true;
+        else if (a.rfind("+disk=", 0) == 0) { g_nvme = true; g_disk = a.substr(6); }
+        else if (a.rfind("+noise=", 0) == 0) g_noise = unsigned(std::stoul(a.substr(7)));
         else if (a.rfind("+progress=", 0) == 0) g_progress = std::stoull(a.substr(10));
     }
     int fails = 0;
