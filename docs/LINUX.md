@@ -47,7 +47,7 @@ computes the sum, the files on the drive are right, and the machine powers off.
 - **Simulated die:** 2 cores (the full 10-wide, 640-entry-ROB BriansRISCV),
   4 memory channels, a 256 KB L2 per core, a 2 MiB L3, memory latency 100
   cycles, and the modelled drive with 4 MB of ext2. The whole session
-  takes 75 million cycles; the simulator runs 30,000 to 70,000 cycles per
+  takes 74 million cycles; the simulator runs 30,000 to 70,000 cycles per
   second depending on the host.
 - **Device tree** (`linux/mkdts.py N`): N harts, 256 MB of the die's memory,
   the CLINT, the PLIC, the UART (ns16550a), the NVMe port

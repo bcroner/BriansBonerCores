@@ -25,7 +25,7 @@ B         := build
         boner-test cosim cluster mmio cdcl-mmio cdcl cdcl-fuzz hbm4k dma soc256 \
         link l3-test mem-test sc-test pkg-lint pkg-lint-full pkg-sim pkg-sw pkg-test \
         agi-lint agi-lint-full agi-sim agi-sw agi-isa agi-test \
-        cpu-lint cpu-lint-full cpu-lint-flat cpu-bench cpu-sim cpu-sw cpu-nvme cpu-isa cpu-test \
+        cpu-lint cpu-lint-full cpu-lint-flat cpu-bench cpu-sim cpu-sw cpu-dir cpu-nvme cpu-isa cpu-test \
         riscv-tests linux-image linux-sim linux-boot synth
 
 all: test
@@ -96,14 +96,14 @@ RV_CORE := rtl/cpu/riscv_mclass_pkg.sv $(filter-out rtl/cpu/riscv_mclass_pkg.sv,
 LINK_RTL := rtl/pkg/die_port.sv
 AGI_RTL := rtl/pkg/die_link_pkg.sv $(RV_CORE) $(firstword $(LINK_RTL)) rtl/agi/agi_ctrl.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_die.sv
 NVME_RTL := rtl/pcie/pcie_pkg.sv rtl/pcie/pcie_dl.sv rtl/pcie/pcie_rc.sv rtl/pkg/line_arb.sv
-CPU_RTL := rtl/pkg/die_link_pkg.sv $(RV_CORE) $(LINK_RTL) $(NVME_RTL) rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv
+CPU_RTL := rtl/pkg/die_link_pkg.sv $(RV_CORE) $(LINK_RTL) $(NVME_RTL) rtl/cpu_die/coh_dir.sv rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv
 VSIM     = $(VERILATOR) -Wall -Wno-fatal --cc --exe --build -j $(J) -O3 --x-assign fast --x-initial fast
 
 # Bare-metal programs. The AGI die has no atomics (EXT_A = 0).
 RV_CFLAGS = -mabi=lp64 -mcmodel=medany -O2 -nostdlib -nostartfiles -ffreestanding -fno-builtin \
             -Wl,--no-warn-rwx-segments -Isw -Isw/libc_shim -T sw/link.ld
 AGI_PROGS := hello smp_demo rzn_test kb_test
-CPU_PROGS := hello smp_demo coh_test l2_test load_test store_test amo_test priv_test
+CPU_PROGS := hello smp_demo coh_test l2_test load_test store_test dir_test amo_test priv_test
 $(B)/sw/agi/%.elf: sw/%.c sw/crt0.S sw/link.ld $(wildcard sw/*.h)
 	@mkdir -p $(@D)
 	$(RV_PREFIX)gcc -march=rv64imc_zicsr_zifencei -DNUM_HARTS=4 $(RV_CFLAGS) sw/crt0.S $< -o $@
@@ -159,7 +159,7 @@ agi-test: agi-lint agi-sw agi-isa
 
 # ------------------------------------------------ BriansRISCV-256 CPU die
 CPU_SIM_CORES := 8
-CPU_SMALL := -GNUM_CORES=$(CPU_SIM_CORES) -GNCH=4 -GL3_SETS=16 -GL3_WAYS=16 -GSNOOP_K=2 -GL2_SETS=64 -GL2_WAYS=4
+CPU_SMALL := -GNUM_CORES=$(CPU_SIM_CORES) -GNCH=4 -GL3_SETS=16 -GL3_WAYS=16 -GL2_SETS=64 -GL2_WAYS=4
 CPU_SIM   := obj_cpu/Vcpu_die
 
 cpu-lint:
@@ -190,24 +190,37 @@ cpu-isa: $(CPU_SIM) $(B)/riscv-tests/a-$(RVT_FP)/.ok
 cpu-nvme: $(CPU_SIM) $(B)/sw/cpu/nvme_test.elf
 	$(CPU_SIM) +elf=$(B)/sw/cpu/nvme_test.elf +nvme +verbose +maxcycles=50000000
 	$(CPU_SIM) +elf=$(B)/sw/cpu/nvme_test.elf +nvme +noise=300 +verbose +maxcycles=50000000
-cpu-test: cpu-lint cpu-sw cpu-nvme cpu-isa
+# the same die with a directory of two lines per slice and one invalidation per tile
+# and cycle, so that lines are taken away from the cores all the time
+CPU_DIRSIM    := obj_cpu_dir/Vcpu_die
+CPU_DIR_PROGS := coh_test l2_test load_test dir_test amo_test
+$(CPU_DIRSIM): $(CPU_RTL) tb/tb_cpu.cpp tb/nvme_device.hpp
+	$(VSIM) --top-module cpu_die $(CPU_SMALL) -GDIR_SETS=2 -GDIR_WAYS=1 -GINV_K=1 \
+	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(CPU_SIM_CORES) -DTB_TW=3 -I$(CURDIR)/tb" \
+	    --Mdir obj_cpu_dir -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp
+cpu-dir: $(CPU_DIRSIM) $(CPU_DIR_PROGS:%=$(B)/sw/cpu/%.elf)
+	$(CPU_DIRSIM) $(CPU_DIR_PROGS:%=+elf=$(B)/sw/cpu/%.elf) +maxcycles=50000000
+cpu-test: cpu-lint cpu-sw cpu-dir cpu-nvme cpu-isa
 
-# one core with its full-size L2 (1 MiB, 8 misses in flight), a 4 MiB L3 and memory at
-# 100 cycles; then the same core without an L2
-cpu-bench: $(B)/sw/cpu/mem_bench.elf
+# one core with its full-size L2 (1 MiB), a 4 MiB L3 and memory at 100 cycles; then the
+# same core without an L2; then eight cores that store at the same time
+cpu-bench: $(B)/sw/cpu/mem_bench.elf $(B)/sw/cpu/dir_test.elf
 	set -e; for sets in 2048 0; do \
-	  $(VSIM) --top-module cpu_die -GNUM_CORES=1 -GNCH=16 -GL3_SETS=256 -GL3_WAYS=16 -GSNOOP_K=2 -GL2_SETS=$$sets \
+	  $(VSIM) --top-module cpu_die -GNUM_CORES=1 -GNCH=16 -GL3_SETS=256 -GL3_WAYS=16 -GL2_SETS=$$sets \
 	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=16 -DTB_CORES=1 -DTB_TW=3" --Mdir obj_bench$$sets -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp > /dev/null; \
 	  echo "== L2 with $$sets sets"; obj_bench$$sets/Vcpu_die +elf=$< +maxcycles=20000000; done
+	$(VSIM) --top-module cpu_die -GNUM_CORES=$(CPU_SIM_CORES) -GNCH=8 -GL3_SETS=64 -GL3_WAYS=16 -GL2_SETS=64 -GL2_WAYS=4 \
+	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=8 -DTB_CORES=$(CPU_SIM_CORES) -DTB_TW=3" --Mdir obj_bench_smp -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp > /dev/null
+	@echo "== $(CPU_SIM_CORES) cores, 8 slices"; obj_bench_smp/Vcpu_die +elf=$(B)/sw/cpu/dir_test.elf +maxcycles=20000000
 
 # ------------------------------------------------ the package: four dies, six links
 PKG_RTL   := rtl/arch/lint.vlt rtl/sc/lint.vlt rtl/pkg/die_link_pkg.sv rtl/pkg/link_phy_pkg.sv rtl/arch/brians_arch_pkg.sv \
              rtl/mem/mem_pkg.sv rtl/mem/mem_ctrl.sv rtl/mem/mem_channels.sv $(filter-out rtl/pkg/%,$(NVME_RTL)) $(RV_CORE) \
              rtl/agi/agi_ctrl.sv rtl/agi/rzn_engine.sv rtl/agi/graph_engine.sv rtl/agi/agi_die.sv \
-             rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv \
+             rtl/cpu_die/coh_dir.sv rtl/cpu_die/cpu_xbar.sv rtl/cpu_die/cpu_die.sv \
              $(filter-out %/brians_arch_pkg.sv,$(wildcard rtl/arch/*.sv)) $(wildcard rtl/sc/*.sv) $(BON_MMIO) \
              $(filter-out %_pkg.sv,$(wildcard rtl/pkg/*.sv)) rtl/pkg/bonercores_pkg.sv
-PKG_SMALL := -GCPU_CORES=2 -GCPU_NCH=4 -GCPU_SETS=16 -GCPU_WAYS=16 -GCPU_SNOOP=2 \
+PKG_SMALL := -GCPU_CORES=2 -GCPU_NCH=4 -GCPU_SETS=16 -GCPU_WAYS=16 \
              -GAGI_CORES=2 -GAGI_NCH=4 -GAGI_SETS=256 -GAGI_WAYS=4 -GRZN_MAXN=256 -GG_VCAP=1024 \
              -GCPU_L2_SETS=64 -GCPU_L2_WAYS=4 -GSC_LANES=1 -GSC_NCH=4 -GSC_SETS=64 -GSC_WAYS=4 \
              -GARCH_ROWS=2 -GARCH_COLS=2 -GARCH_GROUP=4 -GARCH_NCH=4 -GARCH_SETS=64 -GARCH_WAYS=4 -GMEM_QD=4
@@ -291,7 +304,7 @@ $(B)/linux/disk.img: Makefile
 	echo "Hello from the NVMe drive!" > $(B)/linux/disk/hello.txt
 	rm -f $@ && mke2fs -q -t ext2 -d $(B)/linux/disk $@ 4M
 $(LINUX_SIM): $(CPU_RTL) tb/tb_cpu.cpp tb/nvme_device.hpp
-	$(VSIM) --top-module cpu_die -GNUM_CORES=$(LINUX_CORES) -GNCH=4 -GL3_SETS=512 -GL3_WAYS=16 -GSNOOP_K=2 -GL2_SETS=512 -GL2_WAYS=8 \
+	$(VSIM) --top-module cpu_die -GNUM_CORES=$(LINUX_CORES) -GNCH=4 -GL3_SETS=512 -GL3_WAYS=16 -GL2_SETS=512 -GL2_WAYS=8 \
 	    -CFLAGS "-O2 -std=c++20 -DTB_NCH=4 -DTB_CORES=$(LINUX_CORES) -DTB_TW=3 -I$(CURDIR)/tb" \
 	    --Mdir obj_linux -o Vcpu_die $(CPU_RTL) tb/tb_cpu.cpp
 linux-sim: $(LINUX_SIM)

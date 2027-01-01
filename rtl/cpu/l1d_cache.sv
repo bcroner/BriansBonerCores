@@ -2,7 +2,9 @@
 // write-allocate. Coherence is kept by write-update snooping: every store
 // performed on the bus (by any core; up to SNOOP_K per cycle) is broadcast and merged into any
 // L1 line holding that address, in the same cycle memory is written. Addresses
-// outside RAM (MMIO) bypass the cache.
+// outside RAM (MMIO) bypass the cache. On the CPU die, which keeps a directory
+// (cpu_xbar.sv), the only store broadcast here is the core's own; a line that
+// somebody else writes is invalidated.
 //
 // BriansChip: memory answers after many cycles (HBM), so each bus transaction
 // is latched here and requested until bus_gnt_i, even if the core withdraws
@@ -28,7 +30,8 @@ module l1d_cache
     parameter int unsigned     LINES     = 128,
     parameter logic [63:0]     RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0]     RAM_BYTES = 64'h0080_0000,
-    parameter int unsigned     SNOOP_K   = 1      // store snoops per cycle
+    parameter int unsigned     SNOOP_K   = 1,     // store snoops per cycle
+    parameter int unsigned     INV_K     = 1      // line invalidations per cycle
 )(
     input  logic          clk,
     input  logic          rst_n,
@@ -44,6 +47,7 @@ module l1d_cache
     input  logic [4:0]    amo_i,        // its funct5
     output logic          ready_o,
     output logic [63:0]   rdata_o,      // aligned doubleword containing addr_i
+    output logic          held_o,       // the line of addr_i is here
 
     // Lookups for loads that run out of order, answered in the same cycle
     input  logic [1:0][63:0]  l_pa_i,
@@ -73,9 +77,9 @@ module l1d_cache
     input  logic [SNOOP_K-1:0][63:0] snoop_wdata_i,
     input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
 
-    // Line invalidation (another bus master, e.g. DMA, wrote the line)
-    input  logic          inval_valid_i,
-    input  logic [63:0]   inval_addr_i
+    // Line invalidations (somebody else wrote the line, or the directory lost track of it)
+    input  logic [INV_K-1:0]         inval_valid_i,
+    input  logic [INV_K-1:0][63:0]   inval_addr_i
 );
 
     localparam int unsigned IB = $clog2(LINES);
@@ -89,6 +93,7 @@ module l1d_cache
     wire [TB-1:0] atag      = addr_i[63 -: TB];
     wire          cacheable = (addr_i >= RAM_BASE) && (addr_i < RAM_BASE + RAM_BYTES);
     wire          hit       = cacheable && valid[idx] && tag[idx] == atag && !atom_i;
+    assign held_o = valid[idx] && tag[idx] == atag;
 
     logic [7:0] mask;
     always_comb begin
@@ -175,7 +180,9 @@ module l1d_cache
     // a write elsewhere touches the line being refilled
     logic touch;
     always_comb begin
-        touch = inval_valid_i && inval_addr_i[63:6] == cur_addr[63:6];
+        touch = 1'b0;
+        for (int k = 0; k < int'(INV_K); k++)
+            if (inval_valid_i[k] && inval_addr_i[k][63:6] == cur_addr[63:6]) touch = 1'b1;
         for (int k = 0; k < int'(SNOOP_K); k++)
             if (snoop_valid_i[k] && snoop_addr_i[k][63:6] == cur_addr[63:6]) touch = 1'b1;
     end
@@ -202,8 +209,9 @@ module l1d_cache
                             if (snoop_wmask_i[k][b])
                                 data[si][snoop_addr_i[k][5:3]*64 + b*8 +: 8] <= snoop_wdata_i[k][b*8 +: 8];
                 end
-            if (inval_valid_i && valid[inval_addr_i[6 +: IB]] && tag[inval_addr_i[6 +: IB]] == inval_addr_i[63 -: TB])
-                valid[inval_addr_i[6 +: IB]] <= 1'b0;
+            for (int k = 0; k < int'(INV_K); k++)
+                if (inval_valid_i[k] && valid[inval_addr_i[k][6 +: IB]] && tag[inval_addr_i[k][6 +: IB]] == inval_addr_i[k][63 -: TB])
+                    valid[inval_addr_i[k][6 +: IB]] <= 1'b0;
             if (bus_req_o && bus_gnt_i) begin
                 pend     <= 1'b0;
                 p_poison <= 1'b0;

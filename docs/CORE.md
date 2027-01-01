@@ -41,7 +41,7 @@ way everything stays precise.
   for fetch, for the second half of an instruction that crosses a page, for the
   ROB head, and for two loads and two stores on their way to it.
 - On a miss the walker, at the ROB head, reads the
-  PTEs through the L1D, which the store snoops keep current.
+  PTEs through the L1D, which is kept coherent like any other data (`docs/CPU_DIE.md`).
 - Fetch does not walk. When it cannot translate its pc it sends a marker down
   the pipeline; at the head the marker walks, then fetch starts again. So a
   wrong-path fetch never causes a walk or a fault.
@@ -82,8 +82,12 @@ compared as physical ones, so two virtual addresses of one word work.
 Two checks keep early loads right; a load that fails one is read again at the
 ROB head, and if the value changed, everything younger starts over:
 
-- Every write performed on the die passes on the snoop lanes, and finished
-  loads are compared with them until they retire.
+- When somebody else writes a line that this core may hold, the die's directory
+  tells the core to drop it (`docs/CPU_DIE.md`). Finished loads from that line
+  are marked until they retire.
+- A load that has its value from a store was never read from a line. When that
+  store is written and the L1D does not hold the line, the load is marked too:
+  nobody would tell this core about a later write to it.
 - When a store's address becomes known, the younger loads that went ahead are
   compared with it before that store may retire.
 
@@ -161,12 +165,13 @@ crossbar (`cpu_xbar.sv`):
 - **LR** is a read that sets the core's reservation on its line when the
   crossbar accepts it.
 - **SC** succeeds if the reservation still holds when it is accepted. It is
-  then an ordinary store: posted, broadcast on a snoop lane, answer 0.
+  then a store: posted, answer 0. Every core that holds the line drops it, this
+  one included.
   Otherwise it is answered with 1 at once.
 - **AMOs** are performed by the L3 slice that owns the line, as a
   read-modify-write in the order the requests arrive, and are answered
-  with the old value. At most one AMO is accepted per cycle die-wide; its line
-  is invalidated in every L1 as it is accepted.
+  with the old value. Every core that holds the line, the one that asked
+  included, drops it as the AMO is accepted.
 - An accepted store or AMO to a reserved line clears the reservation.
 
 ## Devices
@@ -188,6 +193,7 @@ crossbar (`cpu_xbar.sv`):
 | `priv_test` | CPU die | pass: PLIC in the M context, threshold masking; delegation to S-mode; Sv39 with superpages and a 3-level walk; an A-bit fault fixed and retried; an unmapped page; a PLIC interrupt in the S context under translation; ECALL back to M |
 | `load_test` | CPU die, 8 harts | pass: no wrong value, no forbidden order |
 | `store_test` | CPU die, 8 harts | pass: forwarding, aliases, a full buffer, fences |
+| `dir_test` | CPU die, 8 harts | pass: invalidations reach the cores that hold a line (`docs/CPU_DIE.md`) |
 | `amo_test` | CPU die, 8 harts | pass: AMOADD, an LR/SC lock, an AMOSWAP lock, AMOADD.W on both words of a doubleword, AMOOR / AMOMAX / AMOMINU |
 
 `amo_test` found a livelock, now fixed. While seven cores spin on an AMO, the

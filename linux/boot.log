@@ -103,57 +103,57 @@ Boot HART MEDELEG         : 0x000000000000b109
 [    0.000000] rcu: srcu_init: Setting srcu_struct sizes based on contention.
 [    0.000000] clocksource: riscv_clocksource: mask: 0xffffffffffffffff max_cycles: 0x24e6a1710, max_idle_ns: 440795202120 ns
 [    0.000036] sched_clock: 64 bits at 10MHz, resolution 100ns, wraps every 4398046511100ns
-[    0.008719] Console: colour dummy device 80x25
-[    0.011990] Calibrating delay loop (skipped), value calculated using timer frequency.. 20.00 BogoMIPS (lpj=100000)
-[    0.017738] pid_max: default: 4096 minimum: 301
-[    0.025671] Mount-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
-[    0.029125] Mountpoint-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
-[    0.078749] ASID allocator disabled (0 bits)
-[    0.084965] rcu: Hierarchical SRCU implementation.
-[    0.086952] rcu: 	Max phase no-delay instances is 1000.
-[    0.100325] smp: Bringing up secondary CPUs ...
-[    0.346894] cpu1: Ratio of byte access time to unaligned word access is 0.00, unaligned accesses are slow
-[    0.354889] smp: Brought up 1 node, 2 CPUs
-[    0.380208] devtmpfs: initialized
-[    0.433706] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
-[    0.437775] futex hash table entries: 16 (order: -2, 1024 bytes, linear)
-[    0.708315] cpu0: Ratio of byte access time to unaligned word access is 0.00, unaligned accesses are slow
-[    0.790595] vgaarb: loaded
-[    0.797027] clocksource: Switched to clocksource riscv_clocksource
-[    1.091566] PCI: CLS 0 bytes, default 64
-[    1.114369] workingset: timestamp_bits=62 max_order=16 bucket_order=0
-[    1.122919] io scheduler mq-deadline registered
-[    1.125019] io scheduler kyber registered
-[    1.365569] pci-host-generic 20100000.pcie: host bridge /soc/pcie@20100000 ranges:
-[    1.371418] pci-host-generic 20100000.pcie:      MEM 0x0028000000..0x002fffffff -> 0x0028000000
-[    1.378835] pci-host-generic 20100000.pcie: ECAM at [mem 0x20100000-0x201fffff] for [bus 00]
-[    1.388649] pci-host-generic 20100000.pcie: PCI host bridge to bus 0000:00
-[    1.392063] pci_bus 0000:00: root bus resource [bus 00]
-[    1.394716] pci_bus 0000:00: root bus resource [mem 0x28000000-0x2fffffff]
-[    1.399600] pci 0000:00:00.0: [1b36:0010] type 00 class 0x010802
-[    1.402911] pci 0000:00:00.0: reg 0x10: [mem 0x00000000-0x00003fff]
-[    1.425721] pci 0000:00:00.0: BAR 0: assigned [mem 0x28000000-0x28003fff]
-[    3.198119] Serial: 8250/16550 driver, 1 ports, IRQ sharing disabled
-[    3.248989] printk: console [ttyS0] disabled
-[    3.261233] 10000000.serial: ttyS0 at MMIO 0x10000000 (irq = 12, base_baud = 625000) is a 16550A
-[    3.266237] printk: console [ttyS0] enabled
-[    3.266237] printk: console [ttyS0] enabled
-[    3.269281] printk: bootconsole [sbi0] disabled
-[    3.269281] printk: bootconsole [sbi0] disabled
-[    3.366056] nvme nvme0: pci function 0000:00:00.0
-[    3.368145] nvme 0000:00:00.0: enabling device (0000 -> 0002)
-[    3.381071] nvme nvme0: missing or invalid SUBNQN field.
-[    3.392021] nvme nvme0: 1/0/0 default/read/poll queues
-[    3.408441] nvme nvme0: Ignoring bogus Namespace Identifiers
-[    3.543605] clk: Disabling unused clocks
-[    3.597164] Freeing unused kernel image (initmem) memory: 1188K
-[    3.598358] Kernel memory protection not selected by kernel config.
-[    3.599443] Run /init as init process
-[    3.600006]   with arguments:
-[    3.600492]     /init
-[    3.600946]   with environment:
-[    3.601441]     HOME=/
-[    3.601911]     TERM=linux
+[    0.008738] Console: colour dummy device 80x25
+[    0.011966] Calibrating delay loop (skipped), value calculated using timer frequency.. 20.00 BogoMIPS (lpj=100000)
+[    0.017439] pid_max: default: 4096 minimum: 301
+[    0.025324] Mount-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
+[    0.028703] Mountpoint-cache hash table entries: 512 (order: 0, 4096 bytes, linear)
+[    0.078479] ASID allocator disabled (0 bits)
+[    0.084571] rcu: Hierarchical SRCU implementation.
+[    0.086570] rcu: 	Max phase no-delay instances is 1000.
+[    0.100017] smp: Bringing up secondary CPUs ...
+[    0.346747] cpu1: Ratio of byte access time to unaligned word access is 0.00, unaligned accesses are slow
+[    0.354731] smp: Brought up 1 node, 2 CPUs
+[    0.380092] devtmpfs: initialized
+[    0.433423] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.437509] futex hash table entries: 16 (order: -2, 1024 bytes, linear)
+[    0.707909] cpu0: Ratio of byte access time to unaligned word access is 0.00, unaligned accesses are slow
+[    0.789385] vgaarb: loaded
+[    0.796372] clocksource: Switched to clocksource riscv_clocksource
+[    1.090962] PCI: CLS 0 bytes, default 64
+[    1.113662] workingset: timestamp_bits=62 max_order=16 bucket_order=0
+[    1.122081] io scheduler mq-deadline registered
+[    1.124255] io scheduler kyber registered
+[    1.375180] pci-host-generic 20100000.pcie: host bridge /soc/pcie@20100000 ranges:
+[    1.380792] pci-host-generic 20100000.pcie:      MEM 0x0028000000..0x002fffffff -> 0x0028000000
+[    1.387462] pci-host-generic 20100000.pcie: ECAM at [mem 0x20100000-0x201fffff] for [bus 00]
+[    1.396623] pci-host-generic 20100000.pcie: PCI host bridge to bus 0000:00
+[    1.399638] pci_bus 0000:00: root bus resource [bus 00]
+[    1.402034] pci_bus 0000:00: root bus resource [mem 0x28000000-0x2fffffff]
+[    1.406420] pci 0000:00:00.0: [1b36:0010] type 00 class 0x010802
+[    1.409306] pci 0000:00:00.0: reg 0x10: [mem 0x00000000-0x00003fff]
+[    1.431776] pci 0000:00:00.0: BAR 0: assigned [mem 0x28000000-0x28003fff]
+[    3.197652] Serial: 8250/16550 driver, 1 ports, IRQ sharing disabled
+[    3.248300] printk: console [ttyS0] disabled
+[    3.260823] 10000000.serial: ttyS0 at MMIO 0x10000000 (irq = 12, base_baud = 625000) is a 16550A
+[    3.265733] printk: console [ttyS0] enabled
+[    3.265733] printk: console [ttyS0] enabled
+[    3.268634] printk: bootconsole [sbi0] disabled
+[    3.268634] printk: bootconsole [sbi0] disabled
+[    3.384032] nvme nvme0: pci function 0000:00:00.0
+[    3.385622] nvme 0000:00:00.0: enabling device (0000 -> 0002)
+[    3.399055] nvme nvme0: missing or invalid SUBNQN field.
+[    3.408300] nvme nvme0: 1/0/0 default/read/poll queues
+[    3.422382] nvme nvme0: Ignoring bogus Namespace Identifiers
+[    3.538874] clk: Disabling unused clocks
+[    3.589230] Freeing unused kernel image (initmem) memory: 1188K
+[    3.590421] Kernel memory protection not selected by kernel config.
+[    3.591554] Run /init as init process
+[    3.592122]   with arguments:
+[    3.592613]     /init
+[    3.593079]   with environment:
+[    3.593590]     HOME=/
+[    3.594067]     TERM=linux
 
 Hello from Linux user space on BriansRISCV!
 
@@ -183,7 +183,7 @@ mimpid		: 0x0
 2
 # free
               total        used        free      shared  buff/cache   available
-Mem:         254964        5276      248660        1028        1028      245648
+Mem:         254964        5216      248720        1028        1028      245708
 Swap:             0           0           0
 # awk 'BEGIN { printf "pi %.15f  e %.15f  sqrt2 %.15f\n", 4*atan2(1,1), exp(1), 
 sqrt(2) }'
@@ -206,18 +206,18 @@ the file on the drive is right
 # umount /mnt
 # cat /proc/interrupts
            CPU0       CPU1       
- 11:        651        619  RISC-V INTC   5 Edge      riscv-timer
- 12:        662          0  SiFive PLIC   1 Edge      ttyS0
- 13:         36          0  SiFive PLIC   3 Edge      nvme0q0, nvme0q1
-IPI0:         7         26  Rescheduling interrupts
-IPI1:       646        665  Function call interrupts
+ 11:        647        615  RISC-V INTC   5 Edge      riscv-timer
+ 12:        661          0  SiFive PLIC   1 Edge      ttyS0
+ 13:         37          0  SiFive PLIC   3 Edge      nvme0q0, nvme0q1
+IPI0:         7         25  Rescheduling interrupts
+IPI1:       645        658  Function call interrupts
 IPI2:         0          0  CPU stop interrupts
 IPI3:         0          0  CPU stop (for crash dump) interrupts
 IPI4:         0          0  IRQ work interrupts
 IPI5:         0          0  Timer broadcast interrupts
 # poweroff -f
-[    6.812191] reboot: Power down
+[    6.741374] reboot: Power down
 [drive] 39 commands, 168 read and 631 write requests, 0 damaged packets seen, 0 replays, 0 recoveries
-fw_payload.elf               PASS  74893127 cycles
+fw_payload.elf               PASS  74191345 cycles
 1 runs, 0 failures
 ALL TESTS PASSED

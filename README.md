@@ -28,7 +28,7 @@ Android-style touch shell on mobile and the command line always there.
 | [`docs/PACKAGE.md`](docs/PACKAGE.md) | the package: dies, links, memory, both tiers, power, software |
 | [`docs/LINKS.md`](docs/LINKS.md) | the die-to-die links: doorbells, DMA, peer windows, access control |
 | [`docs/CONTROLLERS.md`](docs/CONTROLLERS.md) | the memory, link and NVMe controllers |
-| [`docs/CPU_DIE.md`](docs/CPU_DIE.md) | the 256-core CPU die: crossbar, store-broadcast coherence, area |
+| [`docs/CPU_DIE.md`](docs/CPU_DIE.md) | the 256-core CPU die: crossbar, directory coherence, area |
 | [`docs/CORE.md`](docs/CORE.md) | the BriansRISCV core: RV64GC, M/S/U, Sv39, PMP, PLIC |
 | [`docs/AGI_DIE.md`](docs/AGI_DIE.md) | the AGI die: L3 sizing, RZN engine, graph engine, registers |
 | [`docs/LINUX.md`](docs/LINUX.md) | OpenSBI, SMP Linux 6.6 and a BusyBox shell on the CPU die's RTL |
@@ -73,7 +73,7 @@ without CDCL.
 |---|---|---|
 | riscv-tests rv64ui/um/ua/uf/ud/uc/mi/si, -p and -v | CPU die, 8 harts | 236 / 236 |
 | riscv-tests rv64ui/um/uf/ud/uc/mi/si, -p and -v | AGI die (no A), 4 harts | 198 / 198 |
-| `hello`, `smp_demo`, `coh_test`, `load_test` (memory order), `store_test` (store buffer), `l2_test`, `amo_test`, `priv_test` | CPU die, 8 harts | pass |
+| `hello`, `smp_demo`, `coh_test`, `load_test` (memory order), `store_test` (store buffer), `dir_test` (directory), `l2_test`, `amo_test`, `priv_test` | CPU die, 8 harts | pass |
 | NVMe drive: identify, queues, random reads and writes, INTx, MSI, DMA window | CPU die; clean link, and 1 beat in 300 damaged | pass, all data right |
 | L3 slice against a reference memory, out-of-order answers | 3 shapes × 3 seeds | pass; up to 8 misses in flight |
 | memory controller: 200,000 random requests per configuration, every timing rule checked | 3 configurations | pass; 27.7 of 32 bytes per cycle in sequence |
@@ -109,7 +109,7 @@ or search-space `Z` vector.
 
 ## What next
 
-From `docs/PACKAGE.md`, `docs/CPU_DIE.md` and `docs/CONTROLLERS.md`: directory coherence, out-of-order floating point and vectors, a Linux driver for the links,
+From `docs/PACKAGE.md`, `docs/CPU_DIE.md` and `docs/CONTROLLERS.md`: stores that stay in the core (line ownership), out-of-order floating point and vectors, a Linux driver for the links,
 NVMe ports on the other dies, and the Supercompute and BriansArch dies at their
 full size.
 

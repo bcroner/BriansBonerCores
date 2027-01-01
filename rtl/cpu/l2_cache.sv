@@ -18,16 +18,18 @@
 // under miss). A miss takes a slot (MSHR) and is sent to the crossbar as a
 // split read; answers come back in any order.
 //
-// Coherence is the die's store broadcast (cpu_xbar.sv), as for the L1s:
-//   * the core's own store merges into the line here (one per cycle)
-//   * another core's store, an AMO or a DMA write to a line drops it here
-//     (so the snoop lanes need tag lookups, not data ports)
+// Coherence is the die's directory (cpu_xbar.sv), as for the L1s:
+//   * the core's own store merges into the line here (one per cycle; the tile
+//     puts it on the snoop lane)
+//   * another core's store, an AMO or a DMA write to a line drops it here: the
+//     crossbar sends an invalidation, as it does when the directory gives the
+//     line's entry to another line
 //   * a line written while its read is in flight is "poisoned": it is not
 //     kept, and a load that arrives after the write does not take it but
 //     asks again. A load that was already waiting takes it: it was performed
 //     when it was asked for, before that write.
 // So data is used only if no store to the line has been accepted die-wide
-// since it was read.
+// since it was read, and only while the directory knows that this core has it.
 //
 // An in-flight line that is written before its read is accepted needs nothing:
 // the read will see the write.
@@ -37,6 +39,7 @@ module l2_cache #(
     parameter int unsigned WAYS      = 8,
     parameter int unsigned NMSHR     = 16,
     parameter int unsigned SNOOP_K   = 1,
+    parameter int unsigned INV_K     = 1,
     parameter int unsigned IDB       = 6,        // width of a split read's id on the bus
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h0080_0000
@@ -86,8 +89,8 @@ module l2_cache #(
     input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
     input  logic [SNOOP_K-1:0][63:0] snoop_wdata_i,
     input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
-    input  logic          inval_valid_i,
-    input  logic [63:0]   inval_addr_i
+    input  logic [INV_K-1:0]         inval_valid_i,
+    input  logic [INV_K-1:0][63:0]   inval_addr_i
 );
     localparam int unsigned SB = $clog2(SETS);
     localparam int unsigned WB = (WAYS > 1) ? $clog2(WAYS) : 1;
@@ -126,7 +129,9 @@ module l2_cache #(
     // is line l written die-wide in this cycle
     function automatic logic touched(input logic [LAB-1:0] l);
         logic t;
-        t = inval_valid_i && in_ram(inval_addr_i) && ln(inval_addr_i) == l;
+        t = 1'b0;
+        for (int k = 0; k < int'(INV_K); k++)
+            if (inval_valid_i[k] && in_ram(inval_addr_i[k]) && ln(inval_addr_i[k]) == l) t = 1'b1;
         for (int k = 0; k < int'(SNOOP_K); k++)
             if (snoop_valid_i[k] && ln(snoop_addr_i[k]) == l) t = 1'b1;
         return t;
@@ -232,6 +237,7 @@ module l2_cache #(
     end
 
     // ---------------- crossbar requests: pass-through first, then misses ----------------
+    // (of the misses: the L1D's and the L1I's, then early loads, then prefetches)
     logic          sn_v;
     logic [MB-1:0] sn;
     always_comb begin
@@ -240,7 +246,11 @@ module l2_cache #(
         for (int k = int'(NMSHR) - 1; k >= 0; k--)
             if (mv[k] && !msent[k]) begin sn_v = 1'b1; sn = MB'(k); end
         for (int k = int'(NMSHR) - 1; k >= 0; k--)
-            if (mv[k] && !msent[k] && (mwd[k] || mwi[k] || mwe[k])) sn = MB'(k);
+            if (mv[k] && !msent[k] && mwe[k]) sn = MB'(k);
+        // what the ROB head or fetch waits for goes first: loads that run ahead can
+        // ask again and again (when their lines are invalidated under way)
+        for (int k = int'(NMSHR) - 1; k >= 0; k--)
+            if (mv[k] && !msent[k] && (mwd[k] || mwi[k])) sn = MB'(k);
         bus_req   = ord || sn_v;
         bus_ord_d = ord && sel_d;
         bus_split = !ord;
@@ -323,12 +333,13 @@ module l2_cache #(
                                 data_mem[s][snoop_addr_i[k][5:3]*64 + b*8 +: 8] <= snoop_wdata_i[k][b*8 +: 8];
                     end else if (h) valid[s] <= 1'b0;
                 end
-            if (inval_valid_i && in_ram(inval_addr_i)) begin
-                logic          h;
-                logic [WB-1:0] w;
-                {h, w} = look(ln(inval_addr_i));
-                if (h) valid[{SB'(ln(inval_addr_i)), w}] <= 1'b0;
-            end
+            for (int k = 0; k < int'(INV_K); k++)
+                if (inval_valid_i[k] && in_ram(inval_addr_i[k])) begin
+                    logic          h;
+                    logic [WB-1:0] w;
+                    {h, w} = look(ln(inval_addr_i[k]));
+                    if (h) valid[{SB'(ln(inval_addr_i[k])), w}] <= 1'b0;
+                end
 
             // a returned line is installed, unless it was written meanwhile
             // (last: it wins over a merge or a drop of the line it replaces)

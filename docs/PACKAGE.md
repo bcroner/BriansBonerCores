@@ -117,8 +117,8 @@ the first targets; the phone is the stretch target.
   and firmware on the AGI die (`docs/LINKS.md`, `make pkg-test`).
 - The **BriansAGIOptimizer die**: RTL for its CPU cluster, L3, RZN engine and
   graph engine (`docs/AGI_DIE.md`).
-- The **BriansRISCV-256 CPU die**: RTL for 256 RV64GC cores, the crossbar, store
-  broadcast coherence and 2 GiB of L3 (`docs/CPU_DIE.md`). SMP Linux boots on
+- The **BriansRISCV-256 CPU die**: RTL for 256 RV64GC cores, the crossbar, directory
+  coherence and 2 GiB of L3 (`docs/CPU_DIE.md`). SMP Linux boots on
   it to a shell (`docs/LINUX.md`).
 - The **memory controllers** of all four dies, the **link controllers**, and the
   CPU die's **NVMe port** (`docs/CONTROLLERS.md`).

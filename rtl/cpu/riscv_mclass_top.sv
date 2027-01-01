@@ -11,7 +11,8 @@ module riscv_mclass_top
     parameter logic [63:0] RAM_BYTES = 64'h0080_0000,
     parameter bit          EXT_A     = 1'b1,
     parameter bit          OOO_LOADS = 1'b0,      // loads run out of order (load_unit.sv): needs an L2
-    parameter int unsigned SNOOP_K   = 1
+    parameter int unsigned SNOOP_K   = 1,
+    parameter int unsigned INV_K     = 1
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -41,6 +42,7 @@ module riscv_mclass_top
     output logic                    damo_o,
     output logic [4:0]              damo_f5_o,
     input  logic                    dready_i,
+    input  logic                    dheld_i,        // the L1D holds the line of daddr_o
     input  logic [XLEN-1:0]         drdata_i,
     // Loads that run out of order: L1D lookups, lines from the L2, and the die's writes
     output logic [1:0][63:0]        l1_pa_o,
@@ -58,8 +60,8 @@ module riscv_mclass_top
     input  logic [SNOOP_K-1:0]       snoop_valid_i,
     input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
     input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
-    input  logic                    inval_valid_i,
-    input  logic [63:0]             inval_addr_i,
+    input  logic [INV_K-1:0]         inval_valid_i,
+    input  logic [INV_K-1:0][63:0]   inval_addr_i,
     input  logic                    irq_msip_i,
     input  logic                    irq_mtip_i,
     input  logic                    irq_meip_i,
@@ -465,7 +467,7 @@ module riscv_mclass_top
 
     generate
         if (OOO_LOADS) begin : gen_loads
-            load_unit #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .SNOOP_K(SNOOP_K)) u_loads (
+            load_unit #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .SNOOP_K(SNOOP_K), .INV_K(INV_K)) u_loads (
                 .clk(clk), .rst_n(rst_n), .flush_i(flush),
                 .disp_valid_i(disp_valid), .disp_uop_i(disp_uop), .disp_rob_i(disp_rob), .sq_ok_o(sq_ok),
                 .agu_valid_i(alu_valid), .agu_uop_i(alu_uop), .agu_rob_i(alu_rob), .agu_prd_i(alu_prd),
@@ -484,7 +486,7 @@ module riscv_mclass_top
                 .e_nack_addr_i(e_nack_addr_i), .ans_v_i(ans_v_i), .ans_ok_i(ans_ok_i), .ans_addr_i(ans_addr_i),
                 .ans_line_i(ans_line_i),
                 .snoop_valid_i(snoop_valid_i), .snoop_addr_i(snoop_addr_i), .snoop_wmask_i(snoop_wmask_i),
-                .inval_valid_i(inval_valid_i), .inval_addr_i(inval_addr_i)
+                .inval_valid_i(inval_valid_i), .inval_addr_i(inval_addr_i), .sb_held_i(dheld_i)
             );
         end else begin : gen_no_loads
             assign {sq_ok, ld_v, ld_wr, ld_rob, ld_lq, ld_prd, ld_data} = {1'b1, {($bits(ld_v) + $bits(ld_wr) +
@@ -500,7 +502,7 @@ module riscv_mclass_top
             assign e_addr_o = '0;
             wire unused_ld = &{1'b0, ls_xl, ls_ep, sum, mxr, st_ret, ld_ret, st_fp, st_fp_k, st_fp_data, ldu_hit, ldu_ppn, ldu_perm, lq_free, hd_take, hd_rob, st_pop,
                                l1_hit_i, l1_data_i, e_take_i, e_nack_i, e_nack_addr_i, ans_v_i, ans_ok_i, ans_addr_i,
-                               ans_line_i, snoop_valid_i, snoop_addr_i, snoop_wmask_i, inval_valid_i, inval_addr_i};
+                               ans_line_i, dheld_i, snoop_valid_i, snoop_addr_i, snoop_wmask_i, inval_valid_i, inval_addr_i};
         end
     endgenerate
 

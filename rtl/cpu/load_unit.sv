@@ -5,8 +5,9 @@
 // the load retires. Two things can go wrong:
 //   * somebody else (a core, an atomic, a DMA engine) writes its bytes before it
 //     retires; the load would then seem to have been performed before older
-//     loads that saw later writes. Every write on the die passes on the snoop
-//     lanes, and finished loads are compared with them until they retire
+//     loads that saw later writes. The directory (cpu_xbar.sv) tells this core
+//     to drop a line it may hold when somebody else writes it, and finished
+//     loads are compared with those lines until they retire
 //   * an older store of this core turns out to write its bytes, when that
 //     store's address becomes known. Finished loads are compared with it then
 // Either way the load is stale: the ROB performs it again at the head, and if
@@ -46,6 +47,7 @@ module load_unit
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h0080_0000,
     parameter int unsigned SNOOP_K   = 1,
+    parameter int unsigned INV_K     = 1,
     parameter int unsigned WAIT_N    = 1024               // entries of the wait table
 )(
     input  logic                     clk,
@@ -118,12 +120,13 @@ module load_unit
     input  logic [1:0]               ans_ok_i,
     input  logic [1:0][63:0]         ans_addr_i,
     input  logic [1:0][511:0]        ans_line_i,
-    // every write performed on the die
+    // this core's own stores as they are performed; lines that somebody else writes
     input  logic [SNOOP_K-1:0]       snoop_valid_i,
     input  logic [SNOOP_K-1:0][63:0] snoop_addr_i,
     input  logic [SNOOP_K-1:0][7:0]  snoop_wmask_i,
-    input  logic                     inval_valid_i,
-    input  logic [63:0]              inval_addr_i
+    input  logic [INV_K-1:0]         inval_valid_i,
+    input  logic [INV_K-1:0][63:0]   inval_addr_i,
+    input  logic                     sb_held_i            // the L1D holds the line the store buffer writes
 );
     localparam int unsigned SQB = $clog2(SQ_ENTRIES);
 
@@ -532,9 +535,16 @@ module load_unit
     logic [LQ_ENTRIES-1:0] struck;
     always_comb begin
         struck = '0;
-        if (inval_valid_i)
+        for (int k = 0; k < int'(INV_K); k++)
+            if (inval_valid_i[k])
+                for (int e = 0; e < int'(LQ_ENTRIES); e++)
+                    if (inval_addr_i[k][63:6] == la[e][63:6]) struck[e] = 1'b1;
+        // A load that has its bytes from a store was not read from a line, and
+        // nobody tells this core about a line it does not hold. Once the store is
+        // written, such a load can only stay if the line is here.
+        if (sb_req_o && sb_gnt_i && !sb_held_i)
             for (int e = 0; e < int'(LQ_ENTRIES); e++)
-                if (inval_addr_i[63:6] == la[e][63:6]) struck[e] = 1'b1;
+                if (lfw[e] && (SQB+1)'(lfi[e] - sq_h) < (SQB+1)'(d_n)) struck[e] = 1'b1;
         for (int k = 0; k < int'(SNOOP_K); k++)
             if (snoop_valid_i[k] && !(sb_req_o && sb_gnt_i && snoop_addr_i[k][63:3] == sb_addr_o[63:3]))
                 for (int e = 0; e < int'(LQ_ENTRIES); e++)

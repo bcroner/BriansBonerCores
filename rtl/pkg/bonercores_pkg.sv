@@ -19,7 +19,7 @@ module bonercores_pkg
     parameter int unsigned CPU_NCH    = 128,
     parameter int unsigned CPU_SETS   = 16384,
     parameter int unsigned CPU_WAYS   = 16,
-    parameter int unsigned CPU_SNOOP  = 8,
+    parameter int unsigned CPU_INV_K  = 2,         // invalidations a CPU tile takes per cycle
     parameter int unsigned CPU_L2_SETS = 2048,
     parameter int unsigned CPU_L2_WAYS = 8,
     parameter int unsigned AGI_CORES  = 4,
@@ -185,7 +185,7 @@ module bonercores_pkg
     logic [CPU_NCH-1:0][63:0]      c_mon_wmask;
     logic [CPU_CORES-1:0]          c_stall;
     logic [63:0]                   c_minstret [CPU_CORES];
-    cpu_die #(.NUM_CORES(CPU_CORES), .NCH(CPU_NCH), .L3_SETS(CPU_SETS), .L3_WAYS(CPU_WAYS), .SNOOP_K(CPU_SNOOP), .L2_SETS(CPU_L2_SETS),
+    cpu_die #(.NUM_CORES(CPU_CORES), .NCH(CPU_NCH), .L3_SETS(CPU_SETS), .L3_WAYS(CPU_WAYS), .INV_K(CPU_INV_K), .L2_SETS(CPU_L2_SETS),
               .L2_WAYS(CPU_L2_WAYS),
              .RAM_BYTES(RAM_BYTES)) u_cpu (
         .clk(clk), .rst_n(rst_n),

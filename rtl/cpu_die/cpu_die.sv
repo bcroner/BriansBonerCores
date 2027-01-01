@@ -3,9 +3,10 @@
 //   Cores    NUM_CORES BriansRISCV tiles (10-wide out-of-order RV64GC core with M/S/U and Sv39,
 //            32 KB L1I, 8 KB L1D, private 1 MiB L2 with 16 misses in flight:
 //            l2_cache.sv), each with its own port to the crossbar
-//   Coherence write-through L1Ds kept coherent by store broadcast: up to
-//            SNOOP_K stores per cycle are accepted die-wide and every tile sees
-//            each of them in the cycle it is accepted (cpu_xbar.sv)
+//   Coherence write-through caches and a directory at each L3 slice (coh_dir.sv)
+//            of the tiles that may hold each line: a store is accepted by its
+//            slice, one per slice and cycle, and only those tiles are told to
+//            drop the line, in that cycle (cpu_xbar.sv)
 //   L3       one write-back slice per HBM pseudo-channel (l3_slice.sv):
 //            NCH x L3_SETS x L3_WAYS x 64 bytes; at full size
 //            128 x 16384 x 16 x 64 B = 2 GiB
@@ -32,7 +33,9 @@ module cpu_die
     parameter int unsigned NCH       = 128,
     parameter int unsigned L3_SETS   = 16384,
     parameter int unsigned L3_WAYS   = 16,
-    parameter int unsigned SNOOP_K   = 8,
+    parameter int unsigned INV_K     = 2,         // invalidations a tile takes per cycle
+    parameter int unsigned DIR_WAYS  = 8,         // directory of each slice (power of 2)
+    parameter int unsigned DIR_SETS  = 0,         // 0: as many entries as the L2s have lines (at full size 4096 x 8)
     parameter int unsigned L2_SETS   = 2048,      // private L2 of each core; x L2_WAYS x 64 B = 1 MiB; 0: none
     parameter int unsigned L2_WAYS   = 8,
     parameter int unsigned L2_NMSHR  = 16,        // misses each core can have in flight
@@ -40,7 +43,10 @@ module cpu_die
     parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,       // 32 GB
     localparam int unsigned M        = NUM_CORES + 1,          // crossbar masters: the tiles, then the link port
     localparam int unsigned TW       = $clog2(M),
-    localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))
+    localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH)),
+    localparam int unsigned HELD     = (L2_SETS * L2_WAYS > 1024) ? L2_SETS * L2_WAYS : 1024,   // lines a core holds
+    localparam int unsigned DSETS_A  = 1 << $clog2((NUM_CORES * HELD + NCH * DIR_WAYS - 1) / (NCH * DIR_WAYS)),
+    localparam int unsigned DSETS    = (DIR_SETS != 0) ? DIR_SETS : (DSETS_A < 2) ? 2 : DSETS_A
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -104,14 +110,11 @@ module cpu_die
     logic [M-1:0][7:0]            t_wmask;
     logic [M-1:0]                 t_atom;
     logic [M-1:0][4:0]            t_amo;
-    logic                         inv_valid;
-    logic [63:0]                  inv_addr;
+    logic [NUM_CORES-1:0][INV_K-1:0]       inv_valid;
+    logic [NUM_CORES-1:0][INV_K-1:0][63:0] inv_addr;
     logic [NUM_CORES-1:0]         meip, seip;
     logic [63:0]                  mtime;
     logic [M-1:0][511:0]          t_rline;
-    logic [SNOOP_K-1:0]           snp_valid;
-    logic [SNOOP_K-1:0][63:0]     snp_addr, snp_wdata;
-    logic [SNOOP_K-1:0][7:0]      snp_wmask;
     logic [NUM_CORES-1:0]         msip, mtip;
     logic [DECODE_WIDTH-1:0]      commit_valid [NUM_CORES];
 
@@ -125,7 +128,8 @@ module cpu_die
             riscv_soc_tile #(
                 .RAM_BASE    (RAM_BASE),
                 .RAM_BYTES   (RAM_BYTES),
-                .SNOOP_K     (SNOOP_K),
+                .INV_K       (INV_K),
+                .DIR         (1'b1),
                 .L2_SETS     (L2_SETS),
                 .L2_WAYS     (L2_WAYS),
                 .L2_NMSHR    (L2_NMSHR)
@@ -150,12 +154,12 @@ module cpu_die
                 .rsp_valid_i   (t_rsp_valid[c]),
                 .rsp_id_i      (t_rsp_id[c]),
                 .rsp_line_i    (t_rsp_line[c]),
-                .snoop_valid_i (snp_valid),
-                .snoop_addr_i  (snp_addr),
-                .snoop_wdata_i (snp_wdata),
-                .snoop_wmask_i (snp_wmask),
-                .inval_valid_i (inv_valid),
-                .inval_addr_i  (inv_addr),
+                .snoop_valid_i (1'b0),
+                .snoop_addr_i  (64'd0),
+                .snoop_wdata_i (64'd0),
+                .snoop_wmask_i (8'd0),
+                .inval_valid_i (inv_valid[c]),
+                .inval_addr_i  (inv_addr[c]),
                 .irq_msip_i    (msip[c]),
                 .irq_mtip_i    (mtip[c]),
                 .irq_meip_i    (meip[c]),
@@ -181,14 +185,13 @@ module cpu_die
     logic [63:0]  io_addr, io_wdata, io_rdata;
     logic [7:0]   io_wmask;
     logic [511:0] io_rline;
-    cpu_xbar #(.M(M), .NS(NCH), .K(SNOOP_K), .CAW(CAW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .IDB(BUS_IDB)) u_xbar (
+    cpu_xbar #(.M(M), .NS(NCH), .J(INV_K), .DIR_SETS(DSETS), .DIR_WAYS(DIR_WAYS), .CAW(CAW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .IDB(BUS_IDB)) u_xbar (
         .clk(clk), .rst_n(rst_sync_n),
         .m_req(t_req), .m_we(t_we), .m_line(t_line), .m_addr(t_addr), .m_wdata(t_wdata), .m_wmask(t_wmask),
-        .m_atom(t_atom), .m_amo(t_amo), .inv_valid(inv_valid), .inv_addr(inv_addr), .s_amo(s_amo),
+        .m_atom(t_atom), .m_amo(t_amo), .t_inv_valid(inv_valid), .t_inv_addr(inv_addr), .s_amo(s_amo),
         .m_gnt(t_gnt), .m_rdata(t_rdata), .m_rline(t_rline),
         .m_split(t_split), .m_id(t_id), .m_acc(t_acc), .m_rsp_valid(t_rsp_valid), .m_rsp_id(t_rsp_id),
         .m_rsp_line(t_rsp_line), .x_wline(p_wline), .x_lmask(p_lmask), .s_rsp_ready(s_rsp_ready),
-        .snp_valid(snp_valid), .snp_addr(snp_addr), .snp_wdata(snp_wdata), .snp_wmask(snp_wmask),
         .s_valid(s_valid), .s_ready(s_ready), .s_we(s_we), .s_addr(s_addr), .s_wdata(s_wdata),
         .s_wmask(s_wmask), .s_tag(s_tag), .s_rsp_valid(s_rsp_valid), .s_rsp_tag(s_rsp_tag),
         .s_rsp_rdata(s_rsp_rdata),
