@@ -92,6 +92,9 @@ module load_unit
     output logic [63:0]              sb_data_o,
     output logic [7:0]               sb_mask_o,
     input  logic                     sb_gnt_i,
+    // a line that a store will write: its address has just become known
+    output logic                     own_req_o,
+    output logic [63:0]              own_addr_o,
     // translation and protection
     input  logic                     xl_i,
     input  logic [1:0]               ep_i,
@@ -234,6 +237,8 @@ module load_unit
             .priv_i(ep_i), .acc_i(ACC_STORE), .ok_o(p_pmp[n])
         );
     end
+    assign own_req_o  = p_ok != '0;
+    assign own_addr_o = p_ok[0] ? p_pa[0] : p_pa[1];
     // One cycle later the younger loads that went ahead are compared with it
     // ("told" below); only then may the store retire.
     logic [1:0]           told_v;
@@ -475,6 +480,12 @@ module load_unit
                     end
                 end
             if (part) begin t_blk[n] = 1'b1; t_wi[n] = t_fi[n][SQB-1:0]; end
+            // not from a store that is written in this cycle to a line that is not here
+            // (see "struck"): read it from memory in the next one
+            if (t_fw[n] && sb_req_o && sb_gnt_i && !sb_held_i && (SQB+1)'(t_fi[n] - sq_h) < (SQB+1)'(d_n)) begin
+                t_blk[n] = 1'b1;
+                t_wi[n]  = t_fi[n][SQB-1:0];
+            end
             t_fd[n] = sq_data[t_fi[n][SQB-1:0]];
             t_ok[n] = t_pmp[n] && t_pa[n] >= RAM_BASE && t_pa[n] < RAM_BASE + RAM_BYTES &&
                       (!t_xl[n] || (va[63:39] == {25{va[38]}} && pte_allows(tlb_perm_i[n], ACC_LOAD, ep_i, sum_i, mxr_i)));

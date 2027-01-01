@@ -13,23 +13,30 @@
 // Coherence is a directory (coh_dir.sv, one per slice): for each line, the tiles
 // that may hold it. It is read and written as a request is accepted:
 //   * a tile's line read puts the tile into the line's entry;
-//   * a store takes all other tiles out of the entry, and in the cycle it is
-//     accepted those tiles, and no others, are told to drop the line. The tile
+//   * a tile that wants to write a line first becomes its owner (m_own with a
+//     line read, or m_upg if it has the line already): all other tiles leave
+//     the entry and are told to drop the line in that cycle. From then on the
+//     tile writes the line in its own L2 and nothing comes here;
+//   * whoever wants a line that has an owner is not accepted. The owner is told
+//     to write the line back (a recall), and does so with a whole-line write
+//     (m_we and m_line), which ends its ownership. Then the request is accepted;
+//   * a store that comes here (a tile without an L2) takes all other tiles out
+//     of the entry, and those tiles are told to drop the line. The tile
 //     that stores updates its own copy. Stores are posted: granted when
 //     accepted, which is also when they take their place in their slice's queue;
 //   * an atomic that writes, a successful SC and a whole-line write (DMA) take
 //     every tile out, the one that asked included;
 //   * a read that needs an entry when its set is full replaces one, and the
-//     tiles of that entry drop its line.
+//     tiles of that entry drop its line (an owner writes it back first).
 // A tile takes J such invalidations per cycle. A request whose invalidations do
 // not all fit is not accepted in this cycle; the slices take turns to go first.
 //
 // So a tile holds a line only while no store by anybody else has been accepted
 // since it read it, and since a slice answers in queue order, a read sees
 // exactly the stores accepted before it. A refill that is under way when its
-// line is invalidated is not kept (l1d_cache.sv, l2_cache.sv). Acceptance
-// order is one order of all stores on the die, in which every core's stores
-// are in program order.
+// line is invalidated is not kept (l1d_cache.sv, l2_cache.sv). A store is
+// performed when its owner writes it, and nobody else can have the line then;
+// each core writes its stores in program order.
 //
 // Atomics (bus_atom / bus_amo from the tiles):
 //   * LR is a read; when it is accepted the master's reservation is set on
@@ -64,6 +71,7 @@ module cpu_xbar #(
     localparam int unsigned CB       = (NS > 1) ? $clog2(NS) : 1,
     localparam int unsigned NT       = M - 1,      // the tiles; the last master has no cache
     localparam int unsigned JB       = $clog2(J + 1),
+    localparam int unsigned TI       = (M > 2) ? $clog2(M - 1) : 1,
     localparam int unsigned JI       = (J > 1) ? $clog2(J) : 1
 )(
     input  logic                  clk,
@@ -77,6 +85,11 @@ module cpu_xbar #(
     input  logic [M-1:0][7:0]     m_wmask,
     input  logic [M-1:0]          m_atom,
     input  logic [M-1:0][4:0]     m_amo,
+    input  logic [M-1:0]          m_own,         // with a line read: become the owner
+    input  logic [M-1:0]          m_upg,         // become the owner of a line the tile holds (posted, no data)
+    input  logic [M-1:0]          m_keep,        // with a tile's line write: it keeps a copy
+    input  logic [NT-1:0][511:0]  m_wline,       // the tiles' line writes
+    output logic [M-1:0]          m_took,        // the request was accepted in this cycle
     output logic [M-1:0]          m_gnt,
     output logic [M-1:0][63:0]    m_rdata,
     output logic [M-1:0][511:0]   m_rline,
@@ -91,7 +104,8 @@ module cpu_xbar #(
     input  logic [511:0]          x_wline,
     input  logic [63:0]           x_lmask,
     // lines to drop, to each tile
-    output logic [NT-1:0][J-1:0]       t_inv_valid,
+    output logic [NT-1:0][J-1:0]       t_inv_valid,   // drop the line
+    output logic [NT-1:0][J-1:0]       t_rc_valid,    // write it back if you own it
     output logic [NT-1:0][J-1:0][63:0] t_inv_addr,
     // L3 slices
     output logic [NS-1:0]         s_valid,
@@ -134,7 +148,7 @@ module cpu_xbar #(
     logic                 io_req_r;
     logic [M-1:0]         elig_h, elig_io;
     logic [M-1:0]         is_wide, on_inv;       // whole-line write; it or an AMO: no tile keeps the line
-    logic [M-1:0]         is_lr, is_sc, is_amo, sc_ok, sc_fail, st;
+    logic [M-1:0]         is_lr, is_sc, is_amo, sc_ok, sc_fail, st, is_put;
     logic [M-1:0]         res_v;                 // reservations
     logic [M-1:0][57:0]   res_line;
 
@@ -150,6 +164,7 @@ module cpu_xbar #(
             is_amo[m]  = m_atom[m] && !is_lr[m] && !is_sc[m];
             is_wide[m] = m == int'(M) - 1 && m_we[m] && m_line[m];
             on_inv[m]  = is_amo[m] || is_wide[m];
+            is_put[m]  = m < int'(NT) && m_we[m] && m_line[m];      // an owner writes its line back
             sc_ok[m]   = res_v[m] && res_line[m] == m_addr[m][63:6];
             sc_fail[m] = m_req[m] && !inflight[m] && is_sc[m] && !sc_ok[m];
             st[m]      = m_we[m] || is_sc[m];            // posted store (SC: when it holds)
@@ -176,18 +191,22 @@ module cpu_xbar #(
         end
 
     // ---------------- the directory, for each slice's winner ----------------
-    localparam logic [1:0] D_ADD = 2'd0, D_KEEP = 2'd1, D_CLR = 2'd2, D_NONE = 2'd3;
+    localparam logic [2:0] D_ADD = 3'd0, D_KEEP = 3'd1, D_CLR = 3'd2, D_NONE = 3'd3, D_OWN = 3'd4, D_PUTK = 3'd5, D_PUTD = 3'd6;
     logic [NS-1:0]         acc;
     logic [NS-1:0][NT-1:0] need;                 // the tiles that have to drop inv_a
     logic [NS-1:0][63:0]   inv_a;
+    logic [NS-1:0]         blk;                  // has to wait
+    logic [NS-1:0][NT-1:0] rc_t;                 // for this owner, who is told to write rc_a back
+    logic [NS-1:0][63:0]   rc_a;
+    logic [NS-1:0]         rc_drop;              // and to keep no copy
     genvar gs;
     generate
         for (gs = 0; gs < NS; gs++) begin : gen_dir
             logic [63:0]    off;
-            logic           d_hit, d_full, tile;
+            logic           d_hit, d_full, d_own, v_own, tile;
             logic [NT-1:0]  d_sh, v_sh, me;
             logic [CAW-1:0] v_line;
-            logic [1:0]     d_op;
+            logic [2:0]     d_op;
             logic [63:0]    v_off;
             assign off = m_addr[win[gs]] - RAM_BASE;
             /* verilator lint_off UNUSEDSIGNAL */
@@ -195,43 +214,70 @@ module cpu_xbar #(
             /* verilator lint_on UNUSEDSIGNAL */
             coh_dir #(.SETS(DIR_SETS), .WAYS(DIR_WAYS), .NT(NT), .LW(CAW)) u_dir (
                 .clk(clk), .rst_n(rst_n),
-                .line(dl[CAW-1:0]), .hit(d_hit), .sh(d_sh), .full(d_full), .v_line(v_line), .v_sh(v_sh),
-                .upd(acc[gs] && d_op != D_NONE), .op(d_op), .who(me)
+                .line(dl[CAW-1:0]), .hit(d_hit), .sh(d_sh), .own(d_own), .full(d_full), .v_line(v_line), .v_sh(v_sh),
+                .v_own(v_own), .upd(acc[gs] && d_op != D_NONE), .op(d_op), .who(me)
             );
             always_comb begin
                 logic [TW-1:0] w;
+                logic          rdl, entry;
                 w     = win[gs];
                 tile  = 32'(w) < NT;
                 for (int t = 0; t < int'(NT); t++) me[t] = 32'(w) == 32'(t);
                 v_off = (64'(v_line) << (6 + CB)) | (64'(gs) << 6);
-                d_op     = D_NONE;
-                need[gs] = '0;
-                inv_a[gs] = {m_addr[w][63:6], 6'd0};
-                if (on_inv[w] || is_sc[w] || (m_we[w] && !tile)) begin
+                rdl   = m_line[w] && !m_we[w] && !m_atom[w] && tile;     // a tile's line read
+                entry = 1'b0;                                           // takes an entry
+                d_op        = D_NONE;
+                need[gs]    = '0;
+                inv_a[gs]   = {m_addr[w][63:6], 6'd0};
+                blk[gs]     = 1'b0;
+                rc_t[gs]    = '0;
+                rc_a[gs]    = {m_addr[w][63:6], 6'd0};
+                rc_drop[gs] = 1'b1;
+                if (is_put[w]) d_op = m_keep[w] ? D_PUTK : D_PUTD;
+                else if (d_own) begin                    // the L3 may be behind: the owner first
+                    blk[gs]     = 1'b1;
+                    rc_t[gs]    = d_sh;
+                    rc_drop[gs] = !((rdl && !m_own[w]) || is_lr[w] || (!tile && !m_we[w]));
+                end else if (m_upg[w]) begin
+                    if ((d_sh & me) != '0) begin
+                        d_op     = D_OWN;
+                        need[gs] = d_sh & ~me;
+                    end else blk[gs] = 1'b1;             // it has lost the line: it will ask again with a read
+                end else if (on_inv[w] || is_sc[w] || (m_we[w] && !tile)) begin
                     d_op     = D_CLR;
                     need[gs] = d_sh;
                 end else if (m_we[w]) begin
                     d_op     = D_KEEP;
                     need[gs] = d_sh & ~me;
-                end else if (m_line[w] && !m_atom[w] && tile) begin
-                    d_op = D_ADD;
-                    if (d_full) begin
+                end else if (rdl) begin
+                    d_op     = m_own[w] ? D_OWN : D_ADD;
+                    need[gs] = m_own[w] ? d_sh & ~me : '0;
+                    entry    = 1'b1;
+                end
+                if (entry && !d_hit && d_full) begin
+                    if (v_own) begin
+                        blk[gs]     = 1'b1;
+                        rc_t[gs]    = v_sh;
+                        rc_a[gs]    = RAM_BASE + v_off;
+                    end else begin
                         need[gs]  = v_sh;
                         inv_a[gs] = RAM_BASE + v_off;
                     end
                 end
             end
-            wire unused_dir = &{1'b0, d_hit};
         end
     endgenerate
 
     // ---------------- accept what the tiles can take ----------------
     logic [CB-1:0]  wrr;                         // the slice that goes first
+    logic [NS-1:0]  pass;                        // its winner waits: the next master's turn
     always_comb begin
         logic [JB-1:0] cnt [NT];
         logic          ok;
         acc         = '0;
+        pass        = '0;
         t_inv_valid = '0;
+        t_rc_valid  = '0;
         for (int t = 0; t < int'(NT); t++) begin
             cnt[t]        = '0;
             t_inv_addr[t] = '0;
@@ -239,7 +285,7 @@ module cpu_xbar #(
         for (int j = 0; j < int'(NS); j++) begin
             logic [CB-1:0] s;
             s  = CB'(32'(wrr) + 32'(j));
-            ok = win_any[s];
+            ok = win_any[s] && !blk[s];
             for (int t = 0; t < int'(NT); t++)
                 if (need[s][t] && 32'(cnt[t]) == J) ok = 1'b0;
             if (ok) begin
@@ -248,6 +294,15 @@ module cpu_xbar #(
                     if (need[s][t]) begin
                         t_inv_valid[t][JI'(cnt[t])] = 1'b1;
                         t_inv_addr[t][JI'(cnt[t])]  = inv_a[s];
+                        cnt[t]                 = cnt[t] + 1'b1;
+                    end
+            end else if (win_any[s] && blk[s]) begin
+                pass[s] = 1'b1;
+                for (int t = 0; t < int'(NT); t++)
+                    if (rc_t[s][t] && 32'(cnt[t]) < J) begin
+                        t_rc_valid[t][JI'(cnt[t])]  = 1'b1;
+                        t_inv_valid[t][JI'(cnt[t])] = rc_drop[s];
+                        t_inv_addr[t][JI'(cnt[t])]  = rc_a[s];
                         cnt[t]                 = cnt[t] + 1'b1;
                     end
             end
@@ -264,10 +319,10 @@ module cpu_xbar #(
             /* verilator lint_on UNUSEDSIGNAL */
             hbm_queue #(.QD(QD), .CAW(CAW), .TW(STW), .XW(6)) u_q (
                 .clk(clk), .rst_n(rst_n),
-                .push(acc[gs]), .full(q_full[gs]),
+                .push(acc[gs] && !m_upg[win[gs]]), .full(q_full[gs]),
                 .in_we(st[win[gs]] || is_amo[win[gs]]), .in_addr(caddr[CAW-1:0]),
-                .in_data(is_wide[win[gs]] ? x_wline : {8{m_wdata[win[gs]]}}),
-                .in_mask(is_wide[win[gs]] ? x_lmask : 64'(m_wmask[win[gs]]) << (8 * 32'(m_addr[win[gs]][5:3]))),
+                .in_data(is_wide[win[gs]] ? x_wline : is_put[win[gs]] ? m_wline[TI'(win[gs])] : {8{m_wdata[win[gs]]}}),
+                .in_mask(is_wide[win[gs]] ? x_lmask : is_put[win[gs]] ? '1 : 64'(m_wmask[win[gs]]) << (8 * 32'(m_addr[win[gs]][5:3]))),
                 .in_tag({m_split[win[gs]], m_id[win[gs]], win[gs]}), .in_x({is_amo[win[gs]], m_amo[win[gs]]}), .out_x(s_amo[gs]),
                 .valid(s_valid[gs]), .ready(s_ready[gs]), .out_we(s_we[gs]), .out_addr(s_addr[gs]),
                 .out_data(s_wdata[gs]), .out_mask(s_wmask[gs]), .out_tag(s_tag[gs])
@@ -317,7 +372,8 @@ module cpu_xbar #(
                 logic hit;
                 hit = 1'b0;
                 for (int s = 0; s < int'(NS); s++)
-                    if (acc[s] && (st[win[s]] || on_inv[win[s]]) && res_line[m] == m_addr[win[s]][63:6]) hit = 1'b1;
+                    if (acc[s] && (st[win[s]] || on_inv[win[s]] || m_upg[win[s]] || m_own[win[s]]) &&
+                        res_line[m] == m_addr[win[s]][63:6]) hit = 1'b1;
                 if (hit || (m_req[m] && is_sc[m] && (sc_fail[m] || m_gnt[m]))) res_v[m] <= 1'b0;
             end
             for (int s = 0; s < int'(NS); s++)
@@ -333,9 +389,10 @@ module cpu_xbar #(
                 io_req_r         <= 1'b0;
             end
             for (int s = 0; s < int'(NS); s++)
+                if (acc[s] || pass[s]) rr[s] <= addm(win[s], 1);
+            for (int s = 0; s < int'(NS); s++)
                 if (acc[s]) begin
-                    rr[s] <= addm(win[s], 1);
-                    if (!st[win[s]] && !m_split[win[s]]) begin       // reads, LR, AMOs wait for the slice
+                    if (!st[win[s]] && !m_split[win[s]] && !m_upg[win[s]]) begin       // reads, LR, AMOs wait for the slice
                         inflight[win[s]] <= 1'b1;
                         wsel[win[s]]     <= m_addr[win[s]][5:3];
                     end
@@ -365,7 +422,7 @@ module cpu_xbar #(
             m_rdata[m] = io_rdata;
         end
         for (int s = 0; s < int'(NS); s++)
-            if (acc[s] && st[win[s]]) begin                         // posted store (and SC)
+            if (acc[s] && (st[win[s]] || m_upg[win[s]])) begin       // posted: a store, an SC, a new owner
                 m_gnt[win[s]]   = 1'b1;
                 m_rdata[win[s]] = 64'd0;
             end
@@ -386,6 +443,9 @@ module cpu_xbar #(
     // ---------------- split reads ----------------
     always_comb begin
         m_acc       = '0;
+        m_took      = '0;
+        if (io_any) m_took[io_sel] = 1'b1;
+        for (int s = 0; s < int'(NS); s++) if (acc[s]) m_took[win[s]] = 1'b1;
         m_rsp_valid = '0;
         m_rsp_id    = '0;
         for (int m = 0; m < int'(M); m++) m_rsp_line[m] = s_rsp_rdata[0];

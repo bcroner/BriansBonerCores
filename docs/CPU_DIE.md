@@ -46,48 +46,58 @@ gives each core 8 MiB.
 
 ## How the cores stay coherent
 
-The caches are write-through (no write-allocate) and the L1Is are read-only, so
-memory as seen by the L3 is always current. What has to be kept right is the
-cores' copies in their L1s and L2s:
+A core writes a line in its own L2 once it owns the line; until it writes the
+line back, the L3 may be behind. What keeps everybody's view right:
 
 - **A directory at each L3 slice** (`coh_dir.sv`) holds, for each line, one bit per
-  core: this core may have the line. The bit is set when the crossbar accepts
-  the core's read of the line.
-- **A store goes to its slice and to the cores that hold the line.** Every slice
-  accepts one request per cycle, stores included, so up to 128 stores are
-  accepted per cycle die-wide. In the cycle a store is accepted, the cores whose
-  bit is set (other than the one that stores) are told to drop the line, and
-  their bits are cleared. Nobody else hears of it. The core that stores merges
-  the bytes into its own copies.
-- **A tile takes `INV_K` invalidations per cycle** (2). A request whose
+  core (this core may have the line) and whether that core is its owner. A
+  core's bit is set when the crossbar accepts its read of the line.
+- **To write, a core becomes the owner.** It asks the crossbar, with the line
+  read if it has not got the line and without if it has. All other cores are
+  taken out of the entry and told to drop the line in that cycle. From then on the
+  core's stores to the line are written into its L2 and go nowhere else.
+- **Whoever wants an owned line waits for the owner.** The request is not
+  accepted; the owner is told to write the line back (a recall) and does so
+  with one whole-line write, which ends its ownership. It keeps a copy if the
+  other one only reads. Before that it may write the store its store buffer is
+  waiting with, once, so that every owner gets something done.
+- **An owned line that has to make room in the L2** goes to a write-back buffer
+  (16 lines) and from there to the L3.
+- **Contended lines are not owned.** A core notes the last 16 lines that were
+  recalled from it. Stores to those go to the crossbar as they are: the slice
+  writes the L3 and the other holders drop the line. So cores that pass a line
+  back and forth, or write different bytes of it, do not move the whole line
+  for every store.
+- **A tile takes `INV_K` invalidations or recalls per cycle** (2). A request whose
   invalidations do not all fit waits a cycle; the slices take turns to go first.
 - **One ordering point per line.** Memory is interleaved by 64-byte line over
   the slices, and a slice performs the requests to one line in queue order
-  (different lines may overtake each other). A read that reaches the slice after
-  a store sees the store; a read that was already under way when its core was
-  told to drop the line is answered but not kept.
-- **One order of all stores.** Every store is performed in the cycle it is
-  accepted, for everybody at once, and a core sends its stores in program
-  order. That is what total store order needs (`docs/CORE.md`).
-- **Atomics and DMA.** An AMO, a successful SC and a whole-line write by the
-  link or NVMe port make every core drop the line, the one that asked included.
+  (different lines may overtake each other). A read that was under way when its
+  core was told to drop the line is answered but not kept.
+- **Store order.** A store is performed when its owner writes it, or when the
+  crossbar accepts it; either way nobody else has the line at that moment, and a
+  core performs its stores in program order. That is what total store order
+  needs (`docs/CORE.md`).
+- **Atomics and DMA** are performed at the L3 slice: an owner writes the line
+  back first, and every core drops it, the one that asked included.
 - **A full directory set.** The directory has as many entries as the L2s have
   lines (32,768 per slice, 8 ways). A read that needs an entry in a full set
-  takes another line's, and the cores that had that line drop it. They lose a
-  cached line, nothing else.
+  takes another line's, and the cores that had that line drop it (an owner
+  writes it back first).
 - **A bit means "may have".** A core that has replaced the line in its caches
   keeps its bit until the next write to the line, and is then told to drop a
   line it no longer has.
 
-What this costs: a core that reads a line which another core keeps writing
-now loses its copy with every write and reads the line again from the L3.
-Under the broadcast its L1D copy was updated in place. `coh_test`, which is all
-hand-offs and falsely shared bytes, takes 31,790 cycles instead of 20,332.
+What it buys: a store to a line the core owns is a write into its own L2, so
+stores by different cores do not wait for each other at all. `make cpu-bench`,
+8 cores that each fill an array of their own, 8 slices: 5.7 stores per cycle
+die-wide. Without ownership, with every store going to its slice, it was 4.2,
+and with the earlier broadcast on 2 lanes 2.0.
 
-What it buys: stores by different cores no longer wait for each other unless
-they go to the same slice. `make cpu-bench`, 8 cores that each fill an array of
-their own, 8 slices: 4.2 stores per cycle die-wide, where the broadcast with its
-2 lanes gave 2.0. The rest of the way to 8 is the slices themselves.
+Lines that several cores write or pass around are where it does not help:
+`coh_test`, which is all hand-offs and falsely shared bytes, takes 32,615
+cycles, as it did with the directory alone (31,790). Under the broadcast, which
+updated every L1D copy in place, it took 20,332.
 
 The RTL describes this logically: the directory is read and the invalidations
 arrive in the cycle of acceptance. On the real die both are pipelined, and the
@@ -122,14 +132,14 @@ Parameters: `NUM_CORES` (at most 256), `NCH`, `L3_SETS`,
 | `smp_demo` | 8 harts, timer interrupts on hart 0 | 430 primes, 1,148 ticks |
 | `coh_test` | 8 harts | token ring of 192 turns, 4 lines of false-shared bytes, 192 16-word messages; 0 errors |
 | `coh_test`, memory latency 1, 20, 100, 400 cycles | 8 harts | 0 errors |
-| `dir_test` | 8 harts | readers that must never see a line behind a flag; a load that has its value from its own store while another core writes the line; private arrays filled by all harts at once; 0 errors |
+| `dir_test` | 8 harts | readers that must never see a line behind a flag; a load that has its value from its own store while another core writes the line; arrays larger than the L2 filled by all harts at once; a block of 64 lines that the harts rewrite in turn while the others read it; 0 errors |
 | `make cpu-dir`: `coh_test`, `l2_test`, `load_test`, `dir_test`, `amo_test` | 8 harts, a directory of 2 lines per slice, 1 invalidation per tile and cycle | 0 errors; every read takes a line away from somebody |
 | `load_test` | 8 harts | loads that run out of order: aliasing stores, litmus tests, a lock; 0 errors |
 | `store_test` | 8 harts | store-to-load forwarding for all sizes, aliases, FP, a full buffer, what fences must stop; 0 errors |
 | `make l3-test` | one slice, 3 shapes, 3 seeds | 2.7 million random requests against a reference memory; up to 8 misses in flight |
 | `l2_test` | 8 harts | flags and data between cores under eviction and prefetch pressure; 0 errors |
 | `nvme_test` | hart 0 and the drive model | identify, queues, random reads and writes, INTx, MSI, DMA window; also with 1 beat in 300 damaged (`make cpu-nvme`) |
-| five versions with one rule of the directory broken | mutation check, 4 harts | each fails: no invalidation on a store; none when an entry is replaced; reads not entered; an atomic that leaves its own core's copy; a forwarded load that stays when its line is not held |
+| ten versions with one rule broken | mutation check, 4 harts | each fails. The directory: no invalidation on a store; none when an entry is replaced; reads not entered; an atomic that leaves its own core's copy; a forwarded load that stays when its line is not held. Ownership: requests that do not wait for the owner; a store written in the cycle its line is written back; no write-back of a line that makes room; loads not told when a line is given up; a new owner that does not make the others drop the line |
 | riscv-tests rv64ui/um/ua/uf/ud/uc/mi/si, and the user-level ones under virtual memory | 8 harts | 236 / 236 (`make cpu-isa`) |
 | `amo_test` | 8 harts | AMOADD, LR/SC lock, AMOSWAP lock, .W on both words, AMOOR/MAX/MINU: all exact |
 | `priv_test` | hart 0 | PLIC M and S contexts, delegation, Sv39, Svade faults (see `docs/CORE.md`) |
@@ -144,10 +154,9 @@ The cores are RV64GC with supervisor mode, Sv39, PMP and a PLIC
 that run out of order and a store buffer that forwards to them, and SMP Linux boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in
 order:
 
-1. **Stores that stay in the core.** Every store still travels to its L3 slice,
-   one per slice and cycle. With line ownership (MESI) and write-back L2s a core
-   would write a line it owns without the crossbar, and a reader would get the
-   line from the owner. The directory is where that state would live.
+1. **More than one store per cycle,** now that a store is a write into the
+   core's own L2; and ownership granted with a read when nobody else has the
+   line, so that reading and then writing it takes one request.
 2. **Out-of-order floating point, and vectors (V).** F and D are there, but at
    the ROB head, one at a time. Workstation workloads are largely floating
    point.

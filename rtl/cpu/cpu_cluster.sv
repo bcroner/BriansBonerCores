@@ -84,6 +84,14 @@ module cpu_cluster
                 .rsp_valid_i   (1'b0),
                 .rsp_id_i      ('0),
                 .rsp_line_i    ('0),
+                /* verilator lint_off PINCONNECTEMPTY */   // no line ownership on this bus
+                .bus_own_o     (),
+                .bus_upg_o     (),
+                .bus_keep_o    (),
+                .bus_wline_o   (),
+                /* verilator lint_on PINCONNECTEMPTY */
+                .bus_took_i    (1'b0),
+                .rcl_valid_i   (1'b0),
                 .snoop_valid_i (snoop_valid),
                 .snoop_addr_i  (addr_o),
                 .snoop_wdata_i (wdata_o),

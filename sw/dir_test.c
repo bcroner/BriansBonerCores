@@ -7,9 +7,13 @@
 //               the hart does not hold, while another hart writes the line and
 //               then a flag. Seeing the flag and still the own value, although
 //               the other store was the later one, is forbidden
-//   3 private   every hart fills an array of its own at the same time: nobody
-//               else holds those lines, so nobody is told, and the stores of
-//               different harts do not wait for each other
+//   3 private   every hart fills an array of its own at the same time: it owns
+//               those lines and writes them in its own L2, so the stores of
+//               different harts do not wait for each other. The array is larger
+//               than the L2: owned lines are written back to make room
+//   4 migrate   the harts take turns to check and rewrite a block of 64 lines,
+//               while the others read it: every line changes its owner again
+//               and again, and is recalled while it is being written
 #include "brv.h"
 
 #define N NUM_HARTS
@@ -19,7 +23,8 @@ static volatile uint64_t go[N][8] LINE, done[N][8] LINE, out[N][8] LINE;
 static volatile uint64_t tab[64][8] LINE, flag[8] LINE, y[8] LINE;
 static volatile uint64_t pool[32][8] LINE;
 static uint64_t res[N][8] LINE;
-static uint64_t priv[N][1024] LINE;
+static uint64_t priv[N][4096] LINE;
+static volatile uint64_t blk[64][8] LINE, mdone[8] LINE;
 
 static inline uint64_t rnd(uint64_t* s) { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; return *s; }
 static void meet(int h, uint64_t r) {
@@ -55,7 +60,7 @@ static uint64_t readers(int h) {
 static uint64_t forwarded(int h, uint64_t* seen) {
     uint64_t bad = 0, s = 99 + (uint64_t)h;
     for (uint64_t r = 1; r <= 300; ++r) {
-        uintptr_t l = (uintptr_t)pool[r & 31];
+        uintptr_t l = (uintptr_t)pool[r & 7];        // few lines: they stay known as contended
         uint64_t a = 2 * r + 1, b = 2 * r, r1 = 0, r2 = 0;
         if (h == 0) y[0] = 0;
         __asm__ volatile("fence");
@@ -101,6 +106,34 @@ static uint64_t private_(int h, uint64_t* cycles) {
     meet(h, 2001);
     *cycles = *MTIME - t0;
     for (int i = 0; i < 1024; ++i) bad += priv[h][i] != (uint64_t)(i + 4 + h);
+    // more than the L2 holds
+    for (int k = 1; k <= 2; ++k) {
+        for (int i = 0; i < 4096; ++i) priv[h][i] = (uint64_t)i * 3 + (uint64_t)(h + k);
+        for (int i = 0; i < 4096; ++i) bad += priv[h][i] != (uint64_t)i * 3 + (uint64_t)(h + k);
+    }
+    return bad;
+}
+
+// ---------------- 4 ----------------
+static uint64_t migrate(int h) {
+    uint64_t bad = 0, s = 4242 + (uint64_t)h;
+    volatile uint64_t* b = (volatile uint64_t*)blk;
+    if (h == 0) for (int i = 0; i < 512; ++i) b[i] = (uint64_t)i;
+    __asm__ volatile("fence");
+    for (uint64_t r = 1; r <= 3 * N; ++r) {
+        meet(h, 4000 + 2 * r);
+        if ((int)(r % N) == h) {
+            for (int i = 0; i < 512; ++i) bad += b[i] != (((r - 1) << 16) | (uint64_t)i);
+            for (int i = 0; i < 512; ++i) b[i] = (r << 16) | (uint64_t)i;
+            mdone[0] = r;
+        } else
+            while (mdone[0] != r) {
+                uint64_t i = rnd(&s) & 511, v = b[i];
+                bad += (v & 0xFFFF) != i || ((v >> 16) != r && (v >> 16) != r - 1);
+            }
+        __asm__ volatile("fence");
+        meet(h, 4001 + 2 * r);
+    }
     return bad;
 }
 
@@ -113,13 +146,15 @@ int main(void) {
     res[h][1] = N > 1 ? forwarded(h, &seen) : 0;
     res[h][3] = seen;
     res[h][2] = private_(h, &cycles);
+    res[h][4] = N > 1 ? migrate(h) : 0;
     __asm__ volatile("fence");
     meet(h, 3000);
     if (h) for (;;) __asm__ volatile("wfi");
-    static const char* const what[3] = {"a line behind the flag", "an own value that was overwritten", "private arrays"};
+    static const char* const what[5] = {"a line behind the flag", "an own value that was overwritten", "private arrays", "", "a block that changes its owner"};
     uint64_t sum = 0;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 5; ++k) {
         uint64_t n = 0;
+        if (k == 3) continue;
         for (int i = 0; i < N; ++i) n += res[i][k];
         puts_(what[k]); puts_(": "); putu(n); puts_(" wrong\n");
         sum += n;

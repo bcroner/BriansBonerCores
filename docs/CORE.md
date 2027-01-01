@@ -71,7 +71,10 @@ their way before they retire.
 per cycle. They retire without waiting for memory, in the same groups of ten
 as everything else (one FP store per group), and stay in the 64-entry store
 queue until they are written: the retired part of that queue is the store
-buffer. It is emptied in program order, one write per cycle. Up to eight
+buffer. It is emptied in program order, one write per cycle, into the core's
+own L2: the core first becomes the owner of the line (`docs/CPU_DIE.md`), and
+it asks for that as soon as the store's address is known, long before the store
+retires. Up to eight
 neighbours that write the same doubleword go as one write.
 
 **Forwarding.** A load looks at all older stores in the queue. If the youngest one
@@ -86,7 +89,7 @@ ROB head, and if the value changed, everything younger starts over:
   tells the core to drop it (`docs/CPU_DIE.md`). Finished loads from that line
   are marked until they retire.
 - A load that has its value from a store was never read from a line. When that
-  store is written and the L1D does not hold the line, the load is marked too:
+  store is written and neither the L1D nor the L2 holds the line, the load is marked too:
   nobody would tell this core about a later write to it.
 - When a store's address becomes known, the younger loads that went ahead are
   compared with it before that store may retire.
@@ -135,10 +138,10 @@ the store buffer:
 |---|---|---|---|---|
 | 64-bit words in sequence | 1.9 | **1.9** | 1.0 | **1.0** |
 | one word per line | 8.1 | **8.2** | 1.0 | **1.0** |
-| read, add, write back | 3.7 | **3.8** | 2.0 | **1.0** |
-| write 64-bit words | 2.0 | **1.0** | 2.0 | **1.0** |
+| read, add, write back | 3.7 | **3.6** | 2.0 | **1.0** |
+| write 64-bit words | 2.0 | **1.05** | 2.0 | **1.0** |
 | write bytes | 2.0 | **1.0** | 2.0 | **1.0** |
-| save four words, work, restore them | 10.9 | **8.0** | 10.9 | **8.0** |
+| save four words, work, restore them | 10.9 | **7.7** | 10.9 | **7.7** |
 | add one to a counter in memory | 5.0 | **4.0** | 5.0 | **4.0** |
 | random, address computed | 5.8 | **5.8** | 5.0 | **5.0** |
 | pointer chase (starts in the L3) | 11.0 | **11.0** | 8.0 | **8.0** |

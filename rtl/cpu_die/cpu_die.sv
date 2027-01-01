@@ -3,10 +3,10 @@
 //   Cores    NUM_CORES BriansRISCV tiles (10-wide out-of-order RV64GC core with M/S/U and Sv39,
 //            32 KB L1I, 8 KB L1D, private 1 MiB L2 with 16 misses in flight:
 //            l2_cache.sv), each with its own port to the crossbar
-//   Coherence write-through caches and a directory at each L3 slice (coh_dir.sv)
-//            of the tiles that may hold each line: a store is accepted by its
-//            slice, one per slice and cycle, and only those tiles are told to
-//            drop the line, in that cycle (cpu_xbar.sv)
+//   Coherence a directory at each L3 slice (coh_dir.sv) of the tiles that may
+//            hold each line, and of its owner: a core writes a line it owns in
+//            its own L2, and writes the line back when somebody else wants it
+//            (cpu_xbar.sv, l2_cache.sv)
 //   L3       one write-back slice per HBM pseudo-channel (l3_slice.sv):
 //            NCH x L3_SETS x L3_WAYS x 64 bytes; at full size
 //            128 x 16384 x 16 x 64 B = 2 GiB
@@ -118,7 +118,9 @@ module cpu_die
     logic [NUM_CORES-1:0]         msip, mtip;
     logic [DECODE_WIDTH-1:0]      commit_valid [NUM_CORES];
 
-    logic [M-1:0]                 t_split, t_acc, t_rsp_valid;
+    logic [M-1:0]                 t_split, t_acc, t_rsp_valid, t_own, t_upg, t_keep, t_took;
+    logic [NUM_CORES-1:0][511:0]  t_wline;
+    logic [NUM_CORES-1:0][INV_K-1:0] rc_valid;
     logic [M-1:0][BUS_IDB-1:0]    t_id, t_rsp_id;
     logic [M-1:0][511:0]          t_rsp_line;
 
@@ -154,6 +156,12 @@ module cpu_die
                 .rsp_valid_i   (t_rsp_valid[c]),
                 .rsp_id_i      (t_rsp_id[c]),
                 .rsp_line_i    (t_rsp_line[c]),
+                .bus_own_o     (t_own[c]),
+                .bus_upg_o     (t_upg[c]),
+                .bus_keep_o    (t_keep[c]),
+                .bus_wline_o   (t_wline[c]),
+                .bus_took_i    (t_took[c]),
+                .rcl_valid_i   (rc_valid[c]),
                 .snoop_valid_i (1'b0),
                 .snoop_addr_i  (64'd0),
                 .snoop_wdata_i (64'd0),
@@ -188,7 +196,8 @@ module cpu_die
     cpu_xbar #(.M(M), .NS(NCH), .J(INV_K), .DIR_SETS(DSETS), .DIR_WAYS(DIR_WAYS), .CAW(CAW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .IDB(BUS_IDB)) u_xbar (
         .clk(clk), .rst_n(rst_sync_n),
         .m_req(t_req), .m_we(t_we), .m_line(t_line), .m_addr(t_addr), .m_wdata(t_wdata), .m_wmask(t_wmask),
-        .m_atom(t_atom), .m_amo(t_amo), .t_inv_valid(inv_valid), .t_inv_addr(inv_addr), .s_amo(s_amo),
+        .m_atom(t_atom), .m_amo(t_amo), .t_inv_valid(inv_valid), .t_rc_valid(rc_valid), .t_inv_addr(inv_addr),
+        .m_own(t_own), .m_upg(t_upg), .m_keep(t_keep), .m_wline(t_wline), .m_took(t_took), .s_amo(s_amo),
         .m_gnt(t_gnt), .m_rdata(t_rdata), .m_rline(t_rline),
         .m_split(t_split), .m_id(t_id), .m_acc(t_acc), .m_rsp_valid(t_rsp_valid), .m_rsp_id(t_rsp_id),
         .m_rsp_line(t_rsp_line), .x_wline(p_wline), .x_lmask(p_lmask), .s_rsp_ready(s_rsp_ready),
@@ -296,8 +305,9 @@ module cpu_die
     assign t_wmask[NUM_CORES] = '0;
     assign t_split[NUM_CORES] = !p_we;
     assign t_atom[NUM_CORES] = 1'b0;
+    assign {t_own[NUM_CORES], t_upg[NUM_CORES], t_keep[NUM_CORES]} = '0;
     assign t_amo[NUM_CORES]  = '0;
 
-    wire unused_ok = &{1'b0, commit_valid[0], p_twe, p_toff, p_twdata, p_twmask, p_hrdy, t_rdata[NUM_CORES], t_rline[NUM_CORES],
+    wire unused_ok = &{1'b0, commit_valid[0], p_twe, p_toff, p_twdata, p_twmask, p_hrdy, t_rdata[NUM_CORES], t_rline[NUM_CORES], t_took[NUM_CORES],
                        gm_addr[63:28], nvme_intx};
 endmodule : cpu_die
