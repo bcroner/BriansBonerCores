@@ -249,6 +249,11 @@ module l2_cache #(
     wire            wd_l   = st_want && !st_h && !mf_d[MB];      // a line read that makes this core the owner
     wire            wo_l   = oq_v[0] && !oh_h && !mf_o[MB] && !oq_no;
 
+    // Loads that run ahead do not ask for the line the waiting store needs: their
+    // reads, when they are invalidated under way again and again, would keep the
+    // store from asking for it as an owner, and the ROB head may be waiting for
+    // the store. They get the line when the store has it.
+    wire e_hold = st_want && ln(e_addr) == ln(d_addr);
     // ---------------- S0: a returning line first, then L1D, L1I, ownership, loads, prefetches ----------------
     typedef enum logic [2:0] { O_D, O_I, O_E, O_P, O_FILL, O_W } op_e;
     logic           s0_v;
@@ -266,7 +271,7 @@ module l2_cache #(
             if (d_look && dst == R_IDLE)      begin s0_op = O_D; s0_l = ln(d_addr); end
             else if (i_look && ist == R_IDLE) begin s0_op = O_I; s0_l = ln(i_addr); end
             else if (wd_l && !w_busy)         begin s0_op = O_W; s0_l = ln(d_addr); end
-            else if (e_req)                   begin s0_op = O_E; s0_l = ln(e_addr); end
+            else if (e_req && !e_hold)        begin s0_op = O_E; s0_l = ln(e_addr); end
             else if (wo_l && !w_busy)         begin s0_op = O_W; s0_l = oq_l[0]; end
             else if (nl_v)                    begin s0_op = O_P; s0_l = nl_l; end
             else s0_v = 1'b0;
