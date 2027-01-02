@@ -211,7 +211,7 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
             }
         // and stores that a core performs in a line it owns
         if (tohost)
-            for (int c = 0; c < TB_CORES; ++c) {
+            for (int c = 0; c < 2 * TB_CORES; ++c) {                 // two per core
                 if (!get_bit(top->mon_st, unsigned(c))) continue;
                 if (get_field(top->mon_st_addr, unsigned(c) * 64, 64) != (tohost & ~7ull)) continue;
                 if (!get_bit(top->mon_st_mask, unsigned(c) * 8 + unsigned(tohost & 7))) continue;

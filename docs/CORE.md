@@ -71,8 +71,10 @@ their way before they retire.
 per cycle. They retire without waiting for memory, in the same groups of ten
 as everything else (one FP store per group), and stay in the 64-entry store
 queue until they are written: the retired part of that queue is the store
-buffer. It is emptied in program order, one write per cycle, into the core's
-own L2: the core first becomes the owner of the line (`docs/CPU_DIE.md`), and
+buffer. It is emptied in program order, two writes per cycle, into the core's
+own L2. The second write of a cycle goes only together with the first, and only
+into a line the core owns and is not being asked to give back; otherwise it is
+the first write of the next cycle. For the first write the core first becomes the owner of the line (`docs/CPU_DIE.md`), and
 it asks for that as soon as the store's address is known, long before the store
 retires. Up to eight
 neighbours that write the same doubleword go as one write.
@@ -140,11 +142,15 @@ the store buffer:
 | one word per line | 8.1 | **8.2** | 1.0 | **1.0** |
 | read, add, write back | 3.7 | **3.6** | 2.0 | **1.0** |
 | write 64-bit words | 2.0 | **1.05** | 2.0 | **1.0** |
+| write 64-bit words, four stores per round of the loop | | **0.5** | | **0.5** |
 | write bytes | 2.0 | **1.0** | 2.0 | **1.0** |
 | save four words, work, restore them | 10.9 | **7.7** | 10.9 | **7.7** |
 | add one to a counter in memory | 5.0 | **4.0** | 5.0 | **4.0** |
 | random, address computed | 5.8 | **5.8** | 5.0 | **5.0** |
 | pointer chase (starts in the L3) | 11.0 | **11.0** | 8.0 | **8.0** |
+
+With one write per cycle the loop with four stores per round took 1.0. The
+loops with one store per round are bound by one taken branch per cycle.
 
 The same loops on the first core, which did all of it in order, took 3.3, 44,
 5.3 (the first three), 29 and 12 (the last two) cycles from memory.
@@ -207,8 +213,12 @@ from it.
 
 ## Not yet
 
-- More than one write per cycle out of the store buffer, and taking a load's bytes
+- More than two writes per cycle out of the store buffer, and taking a load's bytes
   from several stores at once.
+- A loop of one store and one taken branch runs at one round per cycle, and in
+  some placements of the code at two cycles per round (seen in `make cpu-bench`
+  for the byte loop, also before the second write was added): the front end, not
+  the store buffer, is the limit there.
 - Vectors (V), and out-of-order floating point: FP instructions wait for the
   ROB head, so FP code runs at one operation per cycle at best.
 - ASIDs, and hardware A/D updates.

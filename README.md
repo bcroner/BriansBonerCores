@@ -109,7 +109,7 @@ or search-space `Z` vector.
 
 ## What next
 
-From `docs/PACKAGE.md`, `docs/CPU_DIE.md` and `docs/CONTROLLERS.md`: more than one store per cycle, out-of-order floating point and vectors, a Linux driver for the links,
+From `docs/PACKAGE.md`, `docs/CPU_DIE.md` and `docs/CONTROLLERS.md`: ownership granted with a read, out-of-order floating point and vectors, a Linux driver for the links,
 NVMe ports on the other dies, and the Supercompute and BriansArch dies at their
 full size.
 

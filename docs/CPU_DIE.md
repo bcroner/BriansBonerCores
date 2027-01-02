@@ -154,9 +154,9 @@ The cores are RV64GC with supervisor mode, Sv39, PMP and a PLIC
 that run out of order and a store buffer that forwards to them, and SMP Linux boots on the die's RTL (`docs/LINUX.md`). What is left for performance, in
 order:
 
-1. **More than one store per cycle,** now that a store is a write into the
-   core's own L2; and ownership granted with a read when nobody else has the
-   line, so that reading and then writing it takes one request.
+1. **Ownership granted with a read when nobody else has the line,** so that
+   reading and then writing it takes one request. (A core writes two stores per
+   cycle into lines it owns, `docs/CORE.md`.)
 2. **Out-of-order floating point, and vectors (V).** F and D are there, but at
    the ROB head, one at a time. Workstation workloads are largely floating
    point.

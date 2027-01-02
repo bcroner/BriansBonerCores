@@ -71,10 +71,10 @@ module riscv_soc_tile
     // Telemetry
     output logic                    core_stall_o,
     // a store as it is performed in this tile's own caches (with a directory)
-    output logic                    st_mon_valid_o,
-    output logic [63:0]             st_mon_addr_o,
-    output logic [63:0]             st_mon_wdata_o,
-    output logic [7:0]              st_mon_wmask_o,
+    output logic [1:0]              st_mon_valid_o,
+    output logic [1:0][63:0]        st_mon_addr_o,
+    output logic [1:0][63:0]        st_mon_wdata_o,
+    output logic [1:0][7:0]         st_mon_wmask_o,
     output logic [DECODE_WIDTH-1:0] commit_valid_o,
     output logic [63:0]             minstret_o
 );
@@ -85,7 +85,10 @@ module riscv_soc_tile
     logic [$clog2(DECODE_WIDTH+2)-1:0] imem_words;
     logic            dreq, dwe, damo, dready, dheld, l2_held;
     // the stores this tile's caches see: the die's, or with a directory its own
-    localparam int unsigned SK = DIR ? 1 : SNOOP_K;
+    localparam int unsigned SK = DIR ? 2 : SNOOP_K;
+    logic                s2_req, s2_gnt;
+    logic [63:0]         s2_addr, s2_wdata;
+    logic [7:0]          s2_wmask;
     logic [SK-1:0]       sn_valid;
     logic [SK-1:0][63:0] sn_addr, sn_wdata;
     logic [SK-1:0][7:0]  sn_wmask;
@@ -96,6 +99,11 @@ module riscv_soc_tile
             assign sn_addr[0]  = (L2_SETS != 0) ? d_addr  : bus_addr_o;
             assign sn_wdata[0] = (L2_SETS != 0) ? d_wdata : bus_wdata_o;
             assign sn_wmask[0] = (L2_SETS != 0) ? d_wmask : bus_wmask_o;
+            // and the second store of the cycle
+            assign sn_valid[1] = s2_req && s2_gnt;
+            assign sn_addr[1]  = s2_addr;
+            assign sn_wdata[1] = s2_wdata;
+            assign sn_wmask[1] = s2_wmask;
             wire unused_sn = &{1'b0, snoop_valid_i, snoop_addr_i, snoop_wdata_i, snoop_wmask_i};
         end else begin : gen_all
             assign sn_valid = snoop_valid_i;
@@ -149,6 +157,11 @@ module riscv_soc_tile
         .damo_f5_o     (damo_op),
         .dready_i      (dready),
         .dheld_i       (dheld || l2_held),            // the line a store is written to is here
+        .sb2_req_o     (s2_req),
+        .sb2_addr_o    (s2_addr),
+        .sb2_data_o    (s2_wdata),
+        .sb2_mask_o    (s2_wmask),
+        .sb2_gnt_i     (s2_gnt),
         .own_req_o     (o_req),
         .own_addr_o    (o_addr),
         .drdata_i      (drdata),
@@ -258,6 +271,7 @@ module riscv_soc_tile
                    .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_l2 (
             .clk(clk), .rst_n(rst_n),
             .d_req(d_req), .d_we(d_we), .d_line(d_line), .d_addr(d_addr), .d_wdata(d_wdata), .d_wmask(d_wmask),
+            .s2_req(s2_req), .s2_addr(s2_addr), .s2_wdata(s2_wdata), .s2_wmask(s2_wmask), .s2_gnt(s2_gnt),
             .d_atom(d_atom), .d_gnt(d_gnt), .d_held(l2_held), .d_rdata(d_rdata), .d_rline(d_rline),
             .i_req(i_req), .i_addr(i_addr), .i_gnt(i_gnt), .i_rline(i_rline),
             .e_req(e_req), .e_addr(e_addr), .e_take(e_take), .e_nack(e_nack), .e_nack_addr(e_nack_addr),
@@ -312,21 +326,27 @@ module riscv_soc_tile
         assign d_rdata     = bus_rdata_i;
         assign bus_split_o = 1'b0;
         assign bus_id_o    = '0;
-        assign {bus_own_o, bus_upg_o, bus_keep_o, gone_valid, l2_held} = '0;
+        assign {bus_own_o, bus_upg_o, bus_keep_o, gone_valid, l2_held, s2_gnt} = '0;
         assign bus_wline_o = '0;
         assign gone_addr   = '0;
         assign {e_take, e_nack, ans_v, ans_ok} = '0;
         assign e_nack_addr = '0;
         assign ans_addr    = '0;
         assign ans_line    = '0;
-        wire unused_l2 = &{1'b0, o_req, o_addr, bus_took_i, bus_rgnt_i, rcl_valid_i, e_req, e_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
+        wire unused_l2 = &{1'b0, s2_req, s2_addr, s2_wdata, s2_wmask, o_req, o_addr, bus_took_i, bus_rgnt_i, rcl_valid_i, e_req, e_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
     end
     endgenerate
 
-    assign st_mon_valid_o = DIR && sn_valid[0];
-    assign st_mon_addr_o  = sn_addr[0];
-    assign st_mon_wdata_o = sn_wdata[0];
-    assign st_mon_wmask_o = sn_wmask[0];
+    generate
+        if (DIR) begin : gen_mon
+            assign st_mon_valid_o = sn_valid[1:0];
+            assign st_mon_addr_o  = sn_addr[1:0];
+            assign st_mon_wdata_o = sn_wdata[1:0];
+            assign st_mon_wmask_o = sn_wmask[1:0];
+        end else begin : gen_nomon
+            assign {st_mon_valid_o, st_mon_addr_o, st_mon_wdata_o, st_mon_wmask_o} = '0;
+        end
+    endgenerate
 
     // Telemetry only
     wire unused_ok = &{1'b0, recover_pc};

@@ -68,10 +68,11 @@ module cpu_die
     output logic [NCH-1:0][63:0]    mon_wmask,
     // and every store a core performs in a line it owns: it reaches the L3 only
     // when the line is written back
-    output logic [NUM_CORES-1:0]       mon_st,
-    output logic [NUM_CORES-1:0][63:0] mon_st_addr,
-    output logic [NUM_CORES-1:0][63:0] mon_st_data,
-    output logic [NUM_CORES-1:0][7:0]  mon_st_mask,
+    // (two per core and cycle)
+    output logic [NUM_CORES-1:0][1:0]       mon_st,
+    output logic [NUM_CORES-1:0][1:0][63:0] mon_st_addr,
+    output logic [NUM_CORES-1:0][1:0][63:0] mon_st_data,
+    output logic [NUM_CORES-1:0][1:0][7:0]  mon_st_mask,
     // UART transmit, test status
     output logic                    uart_tx_valid,
     output logic [7:0]              uart_tx_data,

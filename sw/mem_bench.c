@@ -36,6 +36,14 @@ int main(uint64_t hart) {
         t0 = *MTIME; for (int i = 0; i < N; ++i) ((volatile uint64_t*)w)[i] = (uint64_t)i; __asm__ volatile("fence");
         if (k) line("write 64-bit words       ", t1, *MTIME - t0, N); else t1 = *MTIME - t0;
     }
+    // four stores in each round of the loop, as an unrolled copy or a function's entry has
+    for (int k = 0; k < 2; ++k) {
+        volatile uint64_t* q = (volatile uint64_t*)w;
+        t0 = *MTIME;
+        for (int i = 0; i < N; i += 4) { q[i] = (uint64_t)i; q[i + 1] = (uint64_t)i; q[i + 2] = (uint64_t)i; q[i + 3] = (uint64_t)i; }
+        __asm__ volatile("fence");
+        if (k) line("write words, 4 per round ", t1, *MTIME - t0, N); else t1 = *MTIME - t0;
+    }
     for (int k = 0; k < 2; ++k) {
         t0 = *MTIME; for (int i = 0; i < N; ++i) ((volatile uint8_t*)w)[i] = (uint8_t)i; __asm__ volatile("fence");
         if (k) line("write bytes              ", t1, *MTIME - t0, N); else t1 = *MTIME - t0;

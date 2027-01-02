@@ -5,6 +5,9 @@
 //   D side   the L1D's port. Line reads are looked up here. Stores to RAM are
 //            written here, into a line this core owns (below); atomics and device
 //            accesses pass to the crossbar one at a time
+//   S2       a second store in the same cycle, the one after the L1D's in program
+//            order. It is written only together with that one, and only into a
+//            line this core owns and that is not being recalled
 //   I side   the L1I's port
 //   E side   lines for loads that run out of order (load_unit.sv), one request per
 //            cycle, any number under way: answered by address, from here (e_v[0])
@@ -52,7 +55,7 @@
 /* verilator lint_off UNUSEDSIGNAL */      // low bits of line-granular addresses
 module l2_cache #(
     parameter int unsigned SETS      = 2048,     // 2048 x 8 x 64 B = 1 MiB
-    parameter int unsigned WAYS      = 8,        // at least 4
+    parameter int unsigned WAYS      = 8,        // at least 8 (4 do for a simulation)
     parameter int unsigned NMSHR     = 16,       // also the entries of the write-back buffer
     parameter int unsigned INV_K     = 1,
     parameter int unsigned IDB       = 6,        // width of a split read's id on the bus
@@ -73,6 +76,12 @@ module l2_cache #(
     output logic          d_held,                // a store: its line is here
     output logic [63:0]   d_rdata,
     output logic [511:0]  d_rline,
+    // the second store
+    input  logic          s2_req,
+    input  logic [63:0]   s2_addr,               // a doubleword
+    input  logic [63:0]   s2_wdata,
+    input  logic [7:0]    s2_wmask,
+    output logic          s2_gnt,
     // L1I
     input  logic          i_req,
     input  logic [63:0]   i_addr,
@@ -209,6 +218,7 @@ module l2_cache #(
     function automatic logic touched(input logic [LAB-1:0] l);
         logic t;
         t = (st_ok || wt_done) && ln(d_addr) == l;        // or written by this core: a copy of it read now is old
+        if (s2_gnt && ln(s2_addr) == l) t = 1'b1;
         if (gone_valid && ln(gone_addr) == l) t = 1'b1;   // or given up
         for (int k = 0; k < int'(INV_K); k++)
             if (inval_valid_i[k] && in_ram(inval_addr_i[k]) && ln(inval_addr_i[k]) == l) t = 1'b1;
@@ -216,6 +226,12 @@ module l2_cache #(
     endfunction
 
     logic           wt_done;
+    // the second store
+    logic           s2_h;
+    logic [WB-1:0]  s2_w;
+    always_comb {s2_h, s2_w} = look(ln(s2_addr));
+    wire [XB-1:0]   s2_s  = {SB'(ln(s2_addr)), s2_w};
+    assign          s2_gnt = s2_req && in_ram(s2_addr) && s2_h && own[s2_s] && !rcl[s2_s] && (st_ok || wt_done);
     // ---------------- recalls: the oldest first ----------------
     logic [RQ-1:0]           rq_v;
     logic [RQ-1:0][LAB-1:0]  rq_l;
@@ -314,6 +330,7 @@ module l2_cache #(
         if (st_req && st_h && SB'(ln(d_addr)) == s1_l[SB-1:0]) no[st_w] = 1'b1;
         if (pr_live && SB'(rq_l[0]) == s1_l[SB-1:0])           no[pr_w] = 1'b1;
         if (up_o && SB'(oq_l[0]) == s1_l[SB-1:0])              no[oh_w] = 1'b1;
+        if (s2_req && s2_h && SB'(ln(s2_addr)) == s1_l[SB-1:0]) no[s2_w] = 1'b1;
         // a free way; else one that is not owned; else an owned one
         vway = rr[s1_l[SB-1:0]];
         v_wb = 1'b1;
@@ -526,6 +543,9 @@ module l2_cache #(
                     if (d_wmask[b]) data_mem[st_s][d_addr[5:3]*64 + b*8 +: 8] <= d_wdata[b*8 +: 8];
                 if (st_ok && rcl[st_s]) ru[st_s] <= 1'b1;
             end
+            if (s2_gnt)                                   // after the first one
+                for (int b = 0; b < 8; b++)
+                    if (s2_wmask[b]) data_mem[s2_s][s2_addr[5:3]*64 + b*8 +: 8] <= s2_wdata[b*8 +: 8];
             // this core becomes the owner of a line it has
             if (upg_done) begin own[up_s] <= 1'b1; rcl[up_s] <= 1'b0; end
 

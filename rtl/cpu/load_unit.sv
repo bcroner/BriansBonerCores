@@ -92,6 +92,12 @@ module load_unit
     output logic [63:0]              sb_data_o,
     output logic [7:0]               sb_mask_o,
     input  logic                     sb_gnt_i,
+    // the write after it, into a line the L2 holds as its owner; only granted with sb_gnt_i
+    output logic                     sb2_req_o,
+    output logic [63:0]              sb2_addr_o,
+    output logic [63:0]              sb2_data_o,
+    output logic [7:0]               sb2_mask_o,
+    input  logic                     sb2_gnt_i,
     // a line that a store will write: its address has just become known
     output logic                     own_req_o,
     output logic [63:0]              own_addr_o,
@@ -251,33 +257,50 @@ module load_unit
     // Neighbours in the queue that write the same doubleword go together (up to
     // COMB): nobody can tell, and the order of stores stays what it was.
     localparam int unsigned COMB = 8;
-    logic [3:0]  d_n, c_n;                                // entries in the write that is out; in the next one
-    logic [63:0] c_data;
-    logic [7:0]  c_mask;
-    wire  [SQB:0]   c_h = sb_gnt_i && sb_req_o ? sq_h + (SQB+1)'(d_n) : sq_h;
-    wire  [SQB:0]   c_w = sq_c - c_h;
+    // Two writes are out per cycle, A (sb_*) and the one after it, B (sb2_*), which
+    // is only performed together with A.
+    logic [3:0]  d_n, d2_n;                               // entries in A and in B
+    wire         g_a = sb_req_o && sb_gnt_i;
+    wire         g_b = sb2_req_o && sb2_gnt_i;
+    wire  [SQB:0]   c_h = sq_h + (g_a ? (SQB+1)'(d_n) : '0) + (g_b ? (SQB+1)'(d2_n) : '0);
+    // what stays out: A and B, or B, which becomes A
+    wire         k_ab = sb_req_o && !g_a;
+    wire         k_b  = g_a && sb2_req_o && !g_b;
+    wire  [SQB:0]   c_f = c_h + (k_ab ? (SQB+1)'(d_n) + (sb2_req_o ? (SQB+1)'(d2_n) : '0) : k_b ? (SQB+1)'(d2_n) : '0);
+    // the next two writes from the queue
+    logic [1:0][3:0]  c_n;
+    logic [1:0][63:0] c_data;
+    logic [1:0][60:0] c_pa;
+    logic [1:0][7:0]  c_mask;
     always_comb begin
         logic           go;
+        logic [SQB:0]   p, w;
         logic [SQB-1:0] k;
-        c_n    = '0;
-        c_data = '0;
-        c_mask = '0;
-        go     = 1'b1;
-        for (int j = 0; j < int'(COMB); j++) begin
-            k = c_h[SQB-1:0] + SQB'(j);
-            if (32'(j) >= 32'(c_w) || sq_pa[k] != sq_pa[c_h[SQB-1:0]]) go = 1'b0;
-            if (go) begin
-                c_n = c_n + 1'b1;
-                for (int b = 0; b < 8; b++)
-                    if (sq_mask[k][b]) begin c_data[b*8 +: 8] = sq_data[k][b*8 +: 8]; c_mask[b] = 1'b1; end
+        p = c_f;
+        for (int g = 0; g < 2; g++) begin
+            w         = sq_c - p;
+            c_n[g]    = '0;
+            c_data[g] = '0;
+            c_mask[g] = '0;
+            c_pa[g]   = sq_pa[p[SQB-1:0]];
+            go        = 1'b1;
+            for (int j = 0; j < int'(COMB); j++) begin
+                k = p[SQB-1:0] + SQB'(j);
+                if (32'(j) >= 32'(w) || sq_pa[k] != c_pa[g]) go = 1'b0;
+                if (go) begin
+                    c_n[g] = c_n[g] + 1'b1;
+                    for (int b = 0; b < 8; b++)
+                        if (sq_mask[k][b]) begin c_data[g][b*8 +: 8] = sq_data[k][b*8 +: 8]; c_mask[g][b] = 1'b1; end
+                end
             end
+            p = p + (SQB+1)'(c_n[g]);
         end
     end
     always_comb begin
         sq_hn = c_h  + (SQB+1)'(st_pop_i);
         sq_cn = sq_c + (SQB+1)'(st_ret_i) + (SQB+1)'(st_pop_i);
     end
-    wire sq_move = st_pop_i || (sb_gnt_i && sb_req_o);    // entries left the queue
+    wire sq_move = st_pop_i || g_a;                       // entries left the queue
 
     always_ff @(posedge clk) begin
         for (int i = 0; i < int'(DECODE_WIDTH); i++)
@@ -299,22 +322,35 @@ module load_unit
             k = sq_c[SQB-1:0] + SQB'(st_fp_k_i);
             sq_data[k] <= st_fp_data_i << {sq_va[k][2:0], 3'b000};
         end
-        if (!sb_req_o || sb_gnt_i) begin
-            sb_addr_o <= {sq_pa[c_h[SQB-1:0]], 3'd0};
-            sb_data_o <= c_data;
-            sb_mask_o <= c_mask;
-            d_n       <= c_n;
+        if (k_b) begin
+            sb_addr_o <= sb2_addr_o;
+            sb_data_o <= sb2_data_o;
+            sb_mask_o <= sb2_mask_o;
+            d_n       <= d2_n;
+        end else if (!k_ab) begin
+            sb_addr_o <= {c_pa[0], 3'd0};
+            sb_data_o <= c_data[0];
+            sb_mask_o <= c_mask[0];
+            d_n       <= c_n[0];
+        end
+        if (!(k_ab && sb2_req_o)) begin
+            sb2_addr_o <= {c_pa[k_ab || k_b ? 0 : 1], 3'd0};
+            sb2_data_o <= c_data[k_ab || k_b ? 0 : 1];
+            sb2_mask_o <= c_mask[k_ab || k_b ? 0 : 1];
+            d2_n       <= c_n[k_ab || k_b ? 0 : 1];
         end
     end
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin
-            sq_h <= '0; sq_c <= '0; sq_t <= '0; sb_req_o <= 1'b0; told_v <= '0; told_i <= '0;
+            sq_h <= '0; sq_c <= '0; sq_t <= '0; sb_req_o <= 1'b0; sb2_req_o <= 1'b0; told_v <= '0; told_i <= '0;
             sq_known <= '0; sq_pv <= '0; sq_rdy <= '0; sq_dv <= '0; sq_blk <= '0;
         end else begin
             sq_h <= sq_hn;
             sq_c <= sq_cn;
             sq_t <= flush_i ? sq_cn : sq_tn;
-            if (!sb_req_o || sb_gnt_i) sb_req_o <= c_n != '0;
+            if (k_b) sb_req_o <= 1'b1;
+            else if (!k_ab) sb_req_o <= c_n[0] != '0;
+            if (!(k_ab && sb2_req_o)) sb2_req_o <= c_n[k_ab || k_b ? 0 : 1] != '0;
             if (tlb_fill_i) sq_blk <= '0;
             for (int p = 0; p < int'(NUM_ALU); p++)
                 if (agu_valid_i[p] && is_st(agu_uop_i[p])) begin
@@ -499,7 +535,7 @@ module load_unit
         for (int n = 0; n < 2; n++) if (p_ok[n]) st_ev[p_i[n]] = 1'b1;
         if (st_fp_i) st_ev[sq_c[SQB-1:0] + SQB'(st_fp_k_i)] = 1'b1;
         if (sq_move)
-            for (int j = 0; j <= int'(COMB); j++)
+            for (int j = 0; j <= 2 * int'(COMB); j++)
                 if (32'(j) < 32'((SQB+1)'(sq_hn - sq_h))) st_ev[sq_h[SQB-1:0] + SQB'(j)] = 1'b1;
     end
 
@@ -557,7 +593,8 @@ module load_unit
             for (int e = 0; e < int'(LQ_ENTRIES); e++)
                 if (lfw[e] && (SQB+1)'(lfi[e] - sq_h) < (SQB+1)'(d_n)) struck[e] = 1'b1;
         for (int k = 0; k < int'(SNOOP_K); k++)
-            if (snoop_valid_i[k] && !(sb_req_o && sb_gnt_i && snoop_addr_i[k][63:3] == sb_addr_o[63:3]))
+            if (snoop_valid_i[k] && !(g_a && snoop_addr_i[k][63:3] == sb_addr_o[63:3]) &&
+                                    !(g_b && snoop_addr_i[k][63:3] == sb2_addr_o[63:3]))
                 for (int e = 0; e < int'(LQ_ENTRIES); e++)
                     if (snoop_addr_i[k][63:3] == la[e][63:3] &&
                         (snoop_wmask_i[k] & bytes(lf3[e][1:0], la[e][2:0])) != '0) struck[e] = 1'b1;

@@ -48,6 +48,11 @@ module riscv_mclass_top
     output logic [1:0][63:0]        l1_pa_o,
     input  logic [1:0]              l1_hit_i,
     input  logic [1:0][63:0]        l1_data_i,
+    output logic                    sb2_req_o,      // a second store per cycle, straight to the L2
+    output logic [63:0]             sb2_addr_o,
+    output logic [63:0]             sb2_data_o,
+    output logic [7:0]              sb2_mask_o,
+    input  logic                    sb2_gnt_i,
     output logic                    own_req_o,      // a line that a store will write
     output logic [63:0]             own_addr_o,
     output logic                    e_req_o,
@@ -479,7 +484,8 @@ module riscv_mclass_top
                 .hd_take_i(hd_take), .hd_rob_i(hd_rob), .free_i(lq_free), .st_pop_i(st_pop),
                 .st_rdy_o(st_rdy), .st_ret_i(st_ret), .ld_ret_i(ld_ret), .st_fp_i(st_fp), .st_fp_k_i(st_fp_k), .st_fp_data_i(st_fp_data),
                 .sb_empty_o(sb_empty), .sb_req_o(sb_req), .sb_addr_o(sb_addr), .sb_data_o(sb_data), .sb_mask_o(sb_mask),
-                .sb_gnt_i(sb_req && dready_i), .own_req_o(own_req_o), .own_addr_o(own_addr_o),
+                .sb_gnt_i(sb_req && dready_i), .sb2_req_o(sb2_req_o), .sb2_addr_o(sb2_addr_o), .sb2_data_o(sb2_data_o),
+                .sb2_mask_o(sb2_mask_o), .sb2_gnt_i(sb2_gnt_i), .own_req_o(own_req_o), .own_addr_o(own_addr_o),
                 .xl_i(ls_xl), .ep_i(ls_ep), .sum_i(sum), .mxr_i(mxr), .tlb_fill_i(t_fill),
                 .tlb_req_o(ldu_req), .tlb_va_o(ldu_va), .tlb_hit_i(ldu_hit), .tlb_ppn_i(ldu_ppn), .tlb_perm_i(ldu_perm),
                 .pmp_cfg_i(pmp_cfg), .pmp_addr_i(pmp_addr),
@@ -502,9 +508,10 @@ module riscv_mclass_top
             assign l1_pa_o  = '0;
             assign e_req_o  = 1'b0;
             assign own_req_o  = 1'b0;
+            assign {sb2_req_o, sb2_addr_o, sb2_data_o, sb2_mask_o} = '0;
             assign own_addr_o = '0;
             assign e_addr_o = '0;
-            wire unused_ld = &{1'b0, ls_xl, ls_ep, sum, mxr, st_ret, ld_ret, st_fp, st_fp_k, st_fp_data, ldu_hit, ldu_ppn, ldu_perm, lq_free, hd_take, hd_rob, st_pop,
+            wire unused_ld = &{1'b0, sb2_gnt_i, ls_xl, ls_ep, sum, mxr, st_ret, ld_ret, st_fp, st_fp_k, st_fp_data, ldu_hit, ldu_ppn, ldu_perm, lq_free, hd_take, hd_rob, st_pop,
                                l1_hit_i, l1_data_i, e_take_i, e_nack_i, e_nack_addr_i, ans_v_i, ans_ok_i, ans_addr_i,
                                ans_line_i, dheld_i, snoop_valid_i, snoop_addr_i, snoop_wmask_i, inval_valid_i, inval_addr_i};
         end

@@ -185,9 +185,9 @@ module bonercores_pkg
     logic [CPU_NCH-1:0][63:0]      c_mon_wmask;
     logic [CPU_CORES-1:0]          c_stall;
     logic [63:0]                   c_minstret [CPU_CORES];
-    logic [CPU_CORES-1:0]          c_mon_st;
-    logic [CPU_CORES-1:0][63:0]    c_mon_sta, c_mon_std;
-    logic [CPU_CORES-1:0][7:0]     c_mon_stm;
+    logic [CPU_CORES-1:0][1:0]          c_mon_st;
+    logic [CPU_CORES-1:0][1:0][63:0]    c_mon_sta, c_mon_std;
+    logic [CPU_CORES-1:0][1:0][7:0]     c_mon_stm;
     wire unused_mon_st = &{1'b0, c_mon_st, c_mon_sta, c_mon_std, c_mon_stm};
     cpu_die #(.NUM_CORES(CPU_CORES), .NCH(CPU_NCH), .L3_SETS(CPU_SETS), .L3_WAYS(CPU_WAYS), .INV_K(CPU_INV_K), .L2_SETS(CPU_L2_SETS),
               .L2_WAYS(CPU_L2_WAYS),

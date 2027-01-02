@@ -19,6 +19,7 @@ static volatile uint64_t x[8] LINE, y[8] LINE, z[8] LINE;
 static uint64_t res[N][8] LINE;
 static uint64_t word[N][8] LINE;
 static uint64_t big[N][256] LINE;
+static volatile uint64_t ping[2][8][8] LINE;               // 16 lines that harts 0 and 1 write in turn
 static uint64_t root[512] __attribute__((aligned(4096)));
 
 static inline uint64_t rnd(uint64_t* s) { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; return *s; }
@@ -26,8 +27,8 @@ static inline uint64_t rnd(uint64_t* s) { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *
 static inline uint64_t late(uint64_t v, uint64_t d) { uint64_t q; __asm__ volatile("divu %0, %1, %2" : "=r"(q) : "r"(v * d), "r"(d)); return q; }
 // stores to other words, so that the next ones have to wait in the buffer
 static inline __attribute__((always_inline)) void queue(volatile uint64_t* b) {
-#pragma GCC unroll 24
-    for (int i = 0; i < 24; ++i) b[i] = (uint64_t)i;
+#pragma GCC unroll 48
+    for (int i = 0; i < 48; ++i) b[i] = (uint64_t)i;     // two of them leave per cycle
 }
 static const uint64_t ones[4] = {0xFF, 0xFFFF, 0xFFFFFFFF, ~0ull};
 
@@ -130,6 +131,10 @@ static uint64_t litmus(int h, uint64_t* seen) {
         for (uint64_t d = rnd(&s) & 7; d; --d) __asm__ volatile("nop");
         volatile uint64_t *w = h & 1 ? y : x, *o = h & 1 ? x : y;
         if (h < 2) {
+            // Eight stores to lines the other hart wrote last go first. They take a request
+            // each, and the store to x or y waits behind them in the buffer: two writes
+            // per cycle alone would empty it before the other hart's load arrives.
+            for (int i = 0; i < 8; ++i) ping[(h + t) & 1][i][0] = r;
             switch (kind) {
             case PLAIN: queue(big[h]); __asm__ volatile("sd %1, (%2)\n ld %0, (%3)" : "=&r"(a) : "r"(r), "r"(w), "r"(o) : "memory"); break;
             case FENCE: queue(big[h]); __asm__ volatile("sd %1, (%2)\n fence w, r\n ld %0, (%3)" : "=&r"(a) : "r"(r), "r"(w), "r"(o) : "memory"); break;
