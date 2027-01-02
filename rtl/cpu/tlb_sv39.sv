@@ -34,6 +34,13 @@ module tlb_sv39 #(
     output logic [43:0] b_ppn_o,
     output logic [7:0]  b_perm_o,
 
+    // ports for loads that run out of order (0, 1) and for stores before they retire (2, 3)
+    input  logic [3:0]       l_req_i,
+    input  logic [3:0][63:0] l_va_i,
+    output logic [3:0]       l_hit_o,
+    output logic [3:0][43:0] l_ppn_o,
+    output logic [3:0][7:0]  l_perm_o,
+
     // fill from the page-table walker
     input  logic        fill_i,
     input  logic [63:0] fill_va_i,
@@ -94,6 +101,19 @@ module tlb_sv39 #(
                 b_perm_o = perm[e];
             end
         end
+    end
+
+    always_comb begin
+        l_hit_o  = '0;
+        l_ppn_o  = '0;
+        l_perm_o = '0;
+        for (int p = 0; p < 4; p++)
+            if (l_req_i[p]) for (int unsigned e = 0; e < NUM_ENTRIES; e++)
+                if (!l_hit_o[p] && match(e, l_va_i[p])) begin
+                    l_hit_o[p]  = 1'b1;
+                    l_ppn_o[p]  = page(e, l_va_i[p]);
+                    l_perm_o[p] = perm[e];
+                end
     end
 
     always_ff @(posedge clk or negedge rst_n) begin

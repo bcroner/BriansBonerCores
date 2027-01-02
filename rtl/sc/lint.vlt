@@ -1,0 +1,4 @@
+`verilator_config
+// Copied RTL; its own repository lints it.
+lint_off -rule UNOPTFLAT -file "*rtl/sc/*"
+lint_off -rule UNSIGNED -file "*rtl/sc/*"

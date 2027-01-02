@@ -93,6 +93,21 @@ print(f"""/dts-v1/;
 			interrupts = <1>;
 		}};
 
+		/* the NVMe drive's root port (rtl/pcie/pcie_rc.sv) */
+		pcie@20100000 {{
+			compatible = "pci-host-ecam-generic";
+			device_type = "pci";
+			reg = <0x0 0x20100000 0x0 0x100000>;
+			bus-range = <0 0>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges = <0x02000000 0x0 0x28000000 0x0 0x28000000 0x0 0x08000000>;
+			dma-coherent;
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0 0 0 7>;
+			interrupt-map = <0 0 0 1 &plic 3>;
+		}};
+
 		test: test@100000 {{
 			compatible = "sifive,test1", "sifive,test0", "syscon";
 			reg = <0x0 0x100000 0x0 0x1000>;
