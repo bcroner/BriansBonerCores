@@ -55,7 +55,7 @@
 /* verilator lint_off UNUSEDSIGNAL */      // low bits of line-granular addresses
 module l2_cache #(
     parameter int unsigned SETS      = 2048,     // 2048 x 8 x 64 B = 1 MiB
-    parameter int unsigned WAYS      = 8,        // at least 8 (4 do for a simulation)
+    parameter int unsigned WAYS      = 8,        // at least 4
     parameter int unsigned NMSHR     = 16,       // also the entries of the write-back buffer
     parameter int unsigned INV_K     = 1,
     parameter int unsigned IDB       = 6,        // width of a split read's id on the bus
@@ -231,7 +231,9 @@ module l2_cache #(
     logic [WB-1:0]  s2_w;
     always_comb {s2_h, s2_w} = look(ln(s2_addr));
     wire [XB-1:0]   s2_s  = {SB'(ln(s2_addr)), s2_w};
-    assign          s2_gnt = s2_req && in_ram(s2_addr) && s2_h && own[s2_s] && !rcl[s2_s] && (st_ok || wt_done);
+    // (not in a cycle in which a line comes into its set: that one may take its place)
+    assign          s2_gnt = s2_req && in_ram(s2_addr) && s2_h && own[s2_s] && !rcl[s2_s] && (st_ok || wt_done) &&
+                             !(s1_fill && SB'(ln(s2_addr)) == s1_l[SB-1:0]);
     // ---------------- recalls: the oldest first ----------------
     logic [RQ-1:0]           rq_v;
     logic [RQ-1:0][LAB-1:0]  rq_l;
@@ -330,7 +332,6 @@ module l2_cache #(
         if (st_req && st_h && SB'(ln(d_addr)) == s1_l[SB-1:0]) no[st_w] = 1'b1;
         if (pr_live && SB'(rq_l[0]) == s1_l[SB-1:0])           no[pr_w] = 1'b1;
         if (up_o && SB'(oq_l[0]) == s1_l[SB-1:0])              no[oh_w] = 1'b1;
-        if (s2_req && s2_h && SB'(ln(s2_addr)) == s1_l[SB-1:0]) no[s2_w] = 1'b1;
         // a free way; else one that is not owned; else an owned one
         vway = rr[s1_l[SB-1:0]];
         v_wb = 1'b1;
@@ -549,6 +550,17 @@ module l2_cache #(
             // this core becomes the owner of a line it has
             if (upg_done) begin own[up_s] <= 1'b1; rcl[up_s] <= 1'b0; end
 
+            // The recall queue of the next cycle: the oldest leaves, then the new ones
+            // enter (nv, nl: worked out here, in this order).
+            begin
+            logic [RQ-1:0]           nv;
+            logic [RQ-1:0][LAB-1:0]  nl;
+            nv = rq_v;
+            nl = rq_l;
+            if (rq_v[0] && (!pr_live || (put_done && pr_go))) begin
+                for (int j = 0; j < int'(RQ) - 1; j++) begin nv[j] = nv[j+1]; nl[j] = nl[j+1]; end
+                nv[RQ-1] = 1'b0;
+            end
             // from the directory
             for (int k = 0; k < int'(INV_K); k++)
                 if ((inval_valid_i[k] || rcl_valid_i[k]) && in_ram(inval_addr_i[k])) begin
@@ -567,12 +579,10 @@ module l2_cache #(
                     if (rcl_valid_i[k] && h && own[s]) begin
                         // written back from where it is; asked again if there is no room to note it
                         q = 1'b0;
-                        for (int j = 0; j < int'(RQ); j++) if (rq_v[j] && rq_l[j] == ln(inval_addr_i[k])) q = 1'b1;
+                        for (int j = 0; j < int'(RQ); j++) if (nv[j] && nl[j] == ln(inval_addr_i[k])) q = 1'b1;
                         if (!q)
-                            for (int j = int'(RQ) - 1; j >= 0; j--)
-                                if (!rq_v[j] && (j == 0 || rq_v[j-1])) begin
-                                    rq_v[j] <= 1'b1; rq_l[j] <= ln(inval_addr_i[k]); q = 1'b1;
-                                end
+                            for (int j = 0; j < int'(RQ); j++)
+                                if (!q && !nv[j]) begin nv[j] = 1'b1; nl[j] = ln(inval_addr_i[k]); q = 1'b1; end
                         if (q) begin
                             rcl[s] <= 1'b1;
                             if (!rcl[s]) ru[s] <= 1'b0;
@@ -592,9 +602,19 @@ module l2_cache #(
                     if (!rk[pr_s]) valid[pr_s] <= 1'b0;
                 end else wv[pw_i] <= 1'b0;
             end
-            if (rq_v[0] && (!pr_live || (put_done && pr_go))) begin
-                for (int j = 0; j < int'(RQ) - 1; j++) begin rq_v[j] <= rq_v[j+1]; rq_l[j] <= rq_l[j+1]; end
-                rq_v[RQ-1] <= 1'b0;
+            // A store waits for a recalled line to be written back, and the recall is
+            // not in the queue (there was no room, or the line came recalled and
+            // whoever wanted it has stopped asking): it is queued here, or the store
+            // would wait for ever.
+            if (st_req && st_h && own[st_s] && rcl[st_s] && ru[st_s]) begin
+                logic q;
+                q = 1'b0;
+                for (int j = 0; j < int'(RQ); j++) if (nv[j] && nl[j] == ln(d_addr)) q = 1'b1;
+                for (int j = 0; j < int'(RQ); j++)
+                    if (!q && !nv[j]) begin nv[j] = 1'b1; nl[j] = ln(d_addr); q = 1'b1; end
+            end
+            rq_v <= nv;
+            rq_l <= nl;
             end
 
             // a returned line is installed, unless it was written meanwhile

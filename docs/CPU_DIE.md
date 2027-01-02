@@ -61,6 +61,13 @@ line back, the L3 may be behind. What keeps everybody's view right:
   with one whole-line write, which ends its ownership. It keeps a copy if the
   other one only reads. Before that it may write the store its store buffer is
   waiting with, once, so that every owner gets something done.
+- **A recall that the owner has noted is carried out even if nobody asks
+  again.** The owner may write one more store into a recalled line; the next
+  one waits for the write-back, and puts the line into the recall queue itself if
+  it is not there (the queue holds 2, and a line whose read for ownership was
+  still under way when the recall came is not in it). Without that the core
+  stopped for ever when whoever wanted the line no longer did; SMP Linux ran
+  into it once stores were written two per cycle.
 - **An owned line that has to make room in the L2** goes to a write-back buffer
   (16 lines) and from there to the L3.
 - **Contended lines are not owned.** A core notes the last 16 lines that were

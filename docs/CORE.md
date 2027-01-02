@@ -143,8 +143,8 @@ the store buffer:
 | read, add, write back | 3.7 | **3.6** | 2.0 | **1.0** |
 | write 64-bit words | 2.0 | **1.05** | 2.0 | **1.0** |
 | write 64-bit words, four stores per round of the loop | | **0.5** | | **0.5** |
-| write bytes | 2.0 | **1.0** | 2.0 | **1.0** |
-| save four words, work, restore them | 10.9 | **7.7** | 10.9 | **7.7** |
+| write bytes | 2.0 | **2.0** (1.0 where the loop sat before a loop was added to the program) | 2.0 | **1.0** |
+| save four words, work, restore them | 10.9 | **7.0** | 10.9 | **7.0** |
 | add one to a counter in memory | 5.0 | **4.0** | 5.0 | **4.0** |
 | random, address computed | 5.8 | **5.8** | 5.0 | **5.0** |
 | pointer chase (starts in the L3) | 11.0 | **11.0** | 8.0 | **8.0** |
