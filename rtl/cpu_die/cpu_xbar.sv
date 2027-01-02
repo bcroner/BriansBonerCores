@@ -90,6 +90,7 @@ module cpu_xbar #(
     input  logic [M-1:0]          m_keep,        // with a tile's line write: it keeps a copy
     input  logic [NT-1:0][511:0]  m_wline,       // the tiles' line writes
     output logic [M-1:0]          m_took,        // the request was accepted in this cycle
+    output logic [M-1:0]          m_rgnt,        // m_gnt is the answer to a request accepted earlier
     output logic [M-1:0]          m_gnt,
     output logic [M-1:0][63:0]    m_rdata,
     output logic [M-1:0][511:0]   m_rline,
@@ -168,8 +169,10 @@ module cpu_xbar #(
             sc_ok[m]   = res_v[m] && res_line[m] == m_addr[m][63:6];
             sc_fail[m] = m_req[m] && !inflight[m] && is_sc[m] && !sc_ok[m];
             st[m]      = m_we[m] || is_sc[m];            // posted store (SC: when it holds)
-            elig_h[m]  = m_req[m] && !inflight[m] && tgt_hbm[m] && !q_full[tgt_ch[m]] && !sc_fail[m];
-            elig_io[m] = m_req[m] && !inflight[m] && !tgt_hbm[m] && !io_busy && !io_req_r && !m_atom[m];
+            // while a master waits for an answer it may still write a line back: the answer
+            // may depend on it (a device that reads the line before it answers)
+            elig_h[m]  = m_req[m] && (!inflight[m] || is_put[m]) && tgt_hbm[m] && !q_full[tgt_ch[m]] && !sc_fail[m];
+            elig_io[m] = m_req[m] && !inflight[m] && !is_put[m] && !tgt_hbm[m] && !io_busy && !io_req_r && !m_atom[m];
         end
     /* verilator lint_on UNUSEDSIGNAL */
 
@@ -431,10 +434,12 @@ module cpu_xbar #(
                 m_gnt[m]   = 1'b1;
                 m_rdata[m] = (m_wmask[m] == 8'hFF) ? 64'd1 : 64'h0000_0001_0000_0001;
             end
-        if (io_ack) m_gnt[io_tag] = 1'b1;
+        m_rgnt = '0;
+        if (io_ack) begin m_gnt[io_tag] = 1'b1; m_rgnt[io_tag] = 1'b1; end
         for (int s = 0; s < int'(NS); s++)
             if (s_rsp_valid[s] && !s_rsp_tag[s][STW-1]) begin
                 m_gnt[s_mst[s]]   = 1'b1;
+                m_rgnt[s_mst[s]]  = 1'b1;
                 m_rline[s_mst[s]] = s_rsp_rdata[s];
                 m_rdata[s_mst[s]] = s_rsp_rdata[s][64 * 32'(wsel[s_mst[s]]) +: 64];
             end

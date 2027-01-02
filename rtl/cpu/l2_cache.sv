@@ -106,6 +106,7 @@ module l2_cache #(
     input  logic          bus_acc,               // split read accepted
     input  logic          bus_took,              // whatever was asked for was accepted
     input  logic          bus_gnt,               // any other request done
+    input  logic          bus_rgnt,              // the answer to the pass-through request accepted earlier
     input  logic [63:0]   bus_rdata,
     input  logic [511:0]  bus_rline,
     input  logic          rsp_valid,
@@ -352,7 +353,8 @@ module l2_cache #(
     wire  [511:0]  s2_line = data_mem[s2_slot];
 
     // ---------------- crossbar requests ----------------
-    // A request that has been accepted and waits for its answer stays. Otherwise:
+    // While a pass-through request waits for its answer only write-backs go out (the
+    // answer may depend on one). Otherwise:
     // write-backs, the L1D's and the L1I's own requests, ownership for the waiting
     // store, misses (the ROB head's and fetch's first: loads that run ahead can ask
     // again and again), ownership asked for ahead.
@@ -374,8 +376,7 @@ module l2_cache #(
             if (mv[k] && !msent[k] && mwe[k]) sn = MB'(k);
         for (int k = int'(NMSHR) - 1; k >= 0; k--)
             if (mv[k] && !msent[k] && (mwd[k] || mwi[k] || (mown[k] && st_want && ml[k] == ln(d_addr)))) sn = MB'(k);
-        if (ord && o_sent)          sel = B_ORD;
-        else if (pr_go || pw_v)     sel = B_PUT;
+        if (pr_go || pw_v)          sel = B_PUT;
         else if (ord)               sel = B_ORD;
         else if (up_d)              sel = B_UPG;
         else if (sn_v)              sel = B_MISS;
@@ -398,9 +399,9 @@ module l2_cache #(
             default: bus_addr = la(ml[sn]);
         endcase
     end
-    wire ord_done = sel == B_ORD && bus_gnt;
+    wire ord_done = o_sent ? bus_rgnt : sel == B_ORD && bus_gnt;
     assign wt_done = ord_done && sel_d && st_req;             // a store performed at the crossbar
-    wire put_done = sel == B_PUT && bus_gnt;
+    wire put_done = sel == B_PUT && bus_took;
     wire upg_done = sel == B_UPG && bus_gnt;
     wire [XB-1:0] up_s = up_d ? st_s : oh_s;
 

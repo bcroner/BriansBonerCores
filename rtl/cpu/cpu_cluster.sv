@@ -91,6 +91,7 @@ module cpu_cluster
                 .bus_wline_o   (),
                 /* verilator lint_on PINCONNECTEMPTY */
                 .bus_took_i    (1'b0),
+                .bus_rgnt_i    (1'b0),
                 .rcl_valid_i   (1'b0),
                 .snoop_valid_i (snoop_valid),
                 .snoop_addr_i  (addr_o),

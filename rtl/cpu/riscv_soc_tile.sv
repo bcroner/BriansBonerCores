@@ -53,6 +53,7 @@ module riscv_soc_tile
     output logic                    bus_keep_o,    // with a line write: keep a copy
     output logic [511:0]            bus_wline_o,
     input  logic                    bus_took_i,
+    input  logic                    bus_rgnt_i,
     input  logic [INV_K-1:0]        rcl_valid_i,   // with inval_addr_i: write the line back if it is owned
     // Store snoop broadcast and line invalidation
     input  logic [SNOOP_K-1:0]       snoop_valid_i,
@@ -259,7 +260,7 @@ module riscv_soc_tile
             .o_req(o_req), .o_addr(o_addr),
             .bus_req(bus_req_o), .bus_ord_d(ord_d), .bus_split(bus_split_o), .bus_own(bus_own_o), .bus_upg(bus_upg_o),
             .bus_put(put), .bus_keep(bus_keep_o), .bus_wline(bus_wline_o), .bus_id(bus_id_o),
-            .bus_line(bus_line_o), .bus_addr(bus_addr_o), .bus_acc(bus_acc_i), .bus_took(bus_took_i), .bus_gnt(bus_gnt_i),
+            .bus_line(bus_line_o), .bus_addr(bus_addr_o), .bus_acc(bus_acc_i), .bus_took(bus_took_i), .bus_gnt(bus_gnt_i), .bus_rgnt(bus_rgnt_i),
             .bus_rdata(bus_rdata_i), .bus_rline(bus_rline_i),
             .rsp_valid(rsp_valid_i), .rsp_id(rsp_id_i), .rsp_line(rsp_line_i),
             .inval_valid_i(inval_valid_i), .rcl_valid_i(rcl_valid_i), .inval_addr_i(inval_addr_i),
@@ -313,7 +314,7 @@ module riscv_soc_tile
         assign e_nack_addr = '0;
         assign ans_addr    = '0;
         assign ans_line    = '0;
-        wire unused_l2 = &{1'b0, o_req, o_addr, bus_took_i, rcl_valid_i, e_req, e_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
+        wire unused_l2 = &{1'b0, o_req, o_addr, bus_took_i, bus_rgnt_i, rcl_valid_i, e_req, e_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
     end
     endgenerate
 

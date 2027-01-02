@@ -118,7 +118,7 @@ module cpu_die
     logic [NUM_CORES-1:0]         msip, mtip;
     logic [DECODE_WIDTH-1:0]      commit_valid [NUM_CORES];
 
-    logic [M-1:0]                 t_split, t_acc, t_rsp_valid, t_own, t_upg, t_keep, t_took;
+    logic [M-1:0]                 t_split, t_acc, t_rsp_valid, t_own, t_upg, t_keep, t_took, t_rgnt;
     logic [NUM_CORES-1:0][511:0]  t_wline;
     logic [NUM_CORES-1:0][INV_K-1:0] rc_valid;
     logic [M-1:0][BUS_IDB-1:0]    t_id, t_rsp_id;
@@ -161,6 +161,7 @@ module cpu_die
                 .bus_keep_o    (t_keep[c]),
                 .bus_wline_o   (t_wline[c]),
                 .bus_took_i    (t_took[c]),
+                .bus_rgnt_i    (t_rgnt[c]),
                 .rcl_valid_i   (rc_valid[c]),
                 .snoop_valid_i (1'b0),
                 .snoop_addr_i  (64'd0),
@@ -197,7 +198,7 @@ module cpu_die
         .clk(clk), .rst_n(rst_sync_n),
         .m_req(t_req), .m_we(t_we), .m_line(t_line), .m_addr(t_addr), .m_wdata(t_wdata), .m_wmask(t_wmask),
         .m_atom(t_atom), .m_amo(t_amo), .t_inv_valid(inv_valid), .t_rc_valid(rc_valid), .t_inv_addr(inv_addr),
-        .m_own(t_own), .m_upg(t_upg), .m_keep(t_keep), .m_wline(t_wline), .m_took(t_took), .s_amo(s_amo),
+        .m_own(t_own), .m_upg(t_upg), .m_keep(t_keep), .m_wline(t_wline), .m_took(t_took), .m_rgnt(t_rgnt), .s_amo(s_amo),
         .m_gnt(t_gnt), .m_rdata(t_rdata), .m_rline(t_rline),
         .m_split(t_split), .m_id(t_id), .m_acc(t_acc), .m_rsp_valid(t_rsp_valid), .m_rsp_id(t_rsp_id),
         .m_rsp_line(t_rsp_line), .x_wline(p_wline), .x_lmask(p_lmask), .s_rsp_ready(s_rsp_ready),
@@ -308,6 +309,6 @@ module cpu_die
     assign {t_own[NUM_CORES], t_upg[NUM_CORES], t_keep[NUM_CORES]} = '0;
     assign t_amo[NUM_CORES]  = '0;
 
-    wire unused_ok = &{1'b0, commit_valid[0], p_twe, p_toff, p_twdata, p_twmask, p_hrdy, t_rdata[NUM_CORES], t_rline[NUM_CORES], t_took[NUM_CORES],
+    wire unused_ok = &{1'b0, commit_valid[0], p_twe, p_toff, p_twdata, p_twmask, p_hrdy, t_rdata[NUM_CORES], t_rline[NUM_CORES], t_took[NUM_CORES], t_rgnt[NUM_CORES],
                        gm_addr[63:28], nvme_intx};
 endmodule : cpu_die
