@@ -29,6 +29,8 @@ module issue_queue
     input  logic [PHYS_REG_BITS-1:0] mdu_wb_prd_i,
     input  logic                     cm_wb_valid_i,
     input  logic [PHYS_REG_BITS-1:0] cm_wb_prd_i,
+    input  logic [1:0]                    ld_wb_valid_i,      // loads done out of order
+    input  logic [1:0][PHYS_REG_BITS-1:0] ld_wb_prd_i,
 
     // ALU pipes
     output logic [NUM_ALU-1:0]       alu_valid_o,
@@ -178,6 +180,8 @@ module issue_queue
                 if (alu_valid_o[a] && alu_writes_reg(alu_uop_o[a])) b[alu_prd_o[a]] = 1'b0;
             if (mdu_wb_valid_i) b[mdu_wb_prd_i] = 1'b0;
             if (cm_wb_valid_i)  b[cm_wb_prd_i]  = 1'b0;
+            for (int n = 0; n < 2; n++)
+                if (ld_wb_valid_i[n]) b[ld_wb_prd_i[n]] = 1'b0;
             for (int i = 0; i < DECODE_WIDTH; i++)
                 if (disp_valid_i[i] && disp_uop_i[i].uses_rd) b[disp_prd_i[i]] = 1'b1;
             busy     <= b;

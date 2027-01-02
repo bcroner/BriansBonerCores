@@ -145,6 +145,7 @@ module exec_21pipe_engine
                     alu_wb_o[p].tval    = tgt;
                 end
                 C_LOAD, C_STORE: begin
+                    alu_wb_o[p].is_load = (u.cls == C_LOAD);
                     alu_wb_o[p].result = a + u.imm;
                     alu_wb_o[p].data   = b;
                 end

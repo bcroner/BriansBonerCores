@@ -28,7 +28,9 @@ module chip_fabric #(
     parameter int unsigned CAW       = 32,         // channel line-address width
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,
-    localparam int unsigned TW       = (M > 1) ? $clog2(M) : 1
+    parameter int unsigned IDB       = 6,          // id of a split read
+    localparam int unsigned TW       = (M > 1) ? $clog2(M) : 1,
+    localparam int unsigned STW      = TW + 1 + IDB        // {split, id, master}
 )(
     input  logic                  clk,
     input  logic                  rst_n,
@@ -44,6 +46,14 @@ module chip_fabric #(
     output logic [M-1:0]          m_gnt,
     output logic [M-1:0][63:0]    m_rdata,
     output logic [M-1:0][511:0]   m_rline,
+    // split reads, from the last master only: taken in a cycle with x_acc, answered
+    // by id in any order (its writes are posted, with m_gnt, as ever)
+    input  logic                  x_split,
+    input  logic [IDB-1:0]        x_id,
+    output logic                  x_acc,
+    output logic                  x_rsp_valid,
+    output logic [IDB-1:0]        x_rsp_id,
+    output logic [511:0]          x_rsp_line,
     // CPU cluster: lines written by DMA
     output logic                  inval_valid,
     output logic [63:0]           inval_addr,
@@ -54,9 +64,10 @@ module chip_fabric #(
     output logic [NCH-1:0][CAW-1:0] hbm_req_addr,  // line address within the channel
     output logic [NCH-1:0][511:0] hbm_req_wdata,
     output logic [NCH-1:0][63:0]  hbm_req_wmask,
-    output logic [NCH-1:0][TW-1:0] hbm_req_tag,
+    output logic [NCH-1:0][STW-1:0] hbm_req_tag,
     input  logic [NCH-1:0]        hbm_rsp_valid,
-    input  logic [NCH-1:0][TW-1:0] hbm_rsp_tag,
+    output logic [NCH-1:0]        hbm_rsp_ready,
+    input  logic [NCH-1:0][STW-1:0] hbm_rsp_tag,
     input  logic [NCH-1:0][511:0] hbm_rsp_rdata,
     // MMIO slave (chip_periph)
     output logic                  io_req,
@@ -84,14 +95,15 @@ module chip_fabric #(
     logic [CAW-1:0] a_caddr;
     logic [511:0]  a_data;
     logic [63:0]   a_mask;
-    logic [TW-1:0] a_tag;
+    logic [STW-1:0] a_tag;
+    logic          a_split;
 
     logic [NCH-1:0] q_x;      // no atomics on this fabric
     wire unused_qx = &{1'b0, q_x};
     genvar gc;
     generate
         for (gc = 0; gc < NCH; gc++) begin : gen_q
-            hbm_queue #(.QD(QD), .CAW(CAW), .TW(TW)) u_q (
+            hbm_queue #(.QD(QD), .CAW(CAW), .TW(STW)) u_q (
                 .clk(clk), .rst_n(rst_n),
                 .push(q_push[gc]), .full(q_full[gc]),
                 .in_we(a_we), .in_addr(a_caddr), .in_data(a_data), .in_mask(a_mask), .in_tag(a_tag),
@@ -140,7 +152,8 @@ module chip_fabric #(
         off     = m_addr[sel] - RAM_BASE;
         a_we    = m_we[sel];
         a_caddr = CAW'(off >> (6 + CB));
-        a_tag   = sel;
+        a_split = x_split && 32'(sel) == M - 1;
+        a_tag   = {a_split, a_split ? x_id : IDB'(0), sel};
         if (m_line[sel]) begin
             a_data = m_wline[sel];
             a_mask = m_lmask[sel];
@@ -172,7 +185,7 @@ module chip_fabric #(
         end else begin
             // answers
             for (int c = 0; c < int'(NCH); c++)
-                if (hbm_rsp_valid[c]) inflight[hbm_rsp_tag[c]] <= 1'b0;
+                if (hbm_rsp_valid[c] && !hbm_rsp_tag[c][STW-1]) inflight[hbm_rsp_tag[c][TW-1:0]] <= 1'b0;
             if (io_ack) begin
                 inflight[io_tag] <= 1'b0;
                 io_req_r         <= 1'b0;
@@ -189,13 +202,16 @@ module chip_fabric #(
                     io_addr  <= m_addr[sel];
                     io_wdata <= m_wdata[sel];
                     io_wmask <= m_wmask[sel];
-                end else if (!m_we[sel]) begin
+                end else if (!m_we[sel] && !a_split) begin
                     inflight[sel] <= 1'b1;
                     wsel[sel]     <= m_addr[sel][5:3];
                 end
             end
         end
     end
+
+    logic [NCH-1:0][TW-1:0] c_mst;                   // the master an answer is for
+    always_comb for (int c = 0; c < int'(NCH); c++) c_mst[c] = hbm_rsp_tag[c][TW-1:0];
 
     // ---------------- grants and read data ----------------
     always_comb begin
@@ -208,11 +224,30 @@ module chip_fabric #(
         if (sel_any && tgt_hbm[sel] && m_we[sel]) m_gnt[sel] = 1'b1;
         if (io_ack) m_gnt[io_tag] = 1'b1;
         for (int c = 0; c < int'(NCH); c++)
-            if (hbm_rsp_valid[c]) begin
-                m_gnt[hbm_rsp_tag[c]]   = 1'b1;
-                m_rline[hbm_rsp_tag[c]] = hbm_rsp_rdata[c];
-                m_rdata[hbm_rsp_tag[c]] = hbm_rsp_rdata[c][64 * 32'(wsel[hbm_rsp_tag[c]]) +: 64];
+            if (hbm_rsp_valid[c] && !hbm_rsp_tag[c][STW-1]) begin
+                m_gnt[c_mst[c]]   = 1'b1;
+                m_rline[c_mst[c]] = hbm_rsp_rdata[c];
+                m_rdata[c_mst[c]] = hbm_rsp_rdata[c][64 * 32'(wsel[c_mst[c]]) +: 64];
             end
+    end
+
+    // split reads: one answer per cycle; a channel holds one that has to wait
+    assign x_acc = sel_any && tgt_hbm[sel] && !m_we[sel] && a_split;
+    always_comb begin
+        x_rsp_valid = 1'b0;
+        x_rsp_id    = '0;
+        x_rsp_line  = hbm_rsp_rdata[0];
+        for (int c = 0; c < int'(NCH); c++) begin
+            hbm_rsp_ready[c] = 1'b1;
+            if (hbm_rsp_valid[c] && hbm_rsp_tag[c][STW-1]) begin
+                if (x_rsp_valid) hbm_rsp_ready[c] = 1'b0;
+                else begin
+                    x_rsp_valid = 1'b1;
+                    x_rsp_id    = hbm_rsp_tag[c][TW +: IDB];
+                    x_rsp_line  = hbm_rsp_rdata[c];
+                end
+            end
+        end
     end
 
     // DMA writes to HBM invalidate the CPU's copies of the line
