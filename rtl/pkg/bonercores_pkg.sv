@@ -185,6 +185,10 @@ module bonercores_pkg
     logic [CPU_NCH-1:0][63:0]      c_mon_wmask;
     logic [CPU_CORES-1:0]          c_stall;
     logic [63:0]                   c_minstret [CPU_CORES];
+    logic [CPU_CORES-1:0]          c_mon_st;
+    logic [CPU_CORES-1:0][63:0]    c_mon_sta, c_mon_std;
+    logic [CPU_CORES-1:0][7:0]     c_mon_stm;
+    wire unused_mon_st = &{1'b0, c_mon_st, c_mon_sta, c_mon_std, c_mon_stm};
     cpu_die #(.NUM_CORES(CPU_CORES), .NCH(CPU_NCH), .L3_SETS(CPU_SETS), .L3_WAYS(CPU_WAYS), .INV_K(CPU_INV_K), .L2_SETS(CPU_L2_SETS),
               .L2_WAYS(CPU_L2_WAYS),
              .RAM_BYTES(RAM_BYTES)) u_cpu (
@@ -193,6 +197,7 @@ module bonercores_pkg
         .hbm_req_addr(cpu_req_addr), .hbm_req_wdata(cpu_req_wdata), .hbm_req_wmask(cpu_req_wmask),
         .hbm_req_tag(cpu_req_tag), .hbm_rsp_valid(cpu_rsp_valid), .hbm_rsp_tag(cpu_rsp_tag), .hbm_rsp_rdata(cpu_rsp_rdata),
         .mon_wr(c_mon_wr), .mon_addr(c_mon_addr), .mon_wdata(c_mon_wdata), .mon_wmask(c_mon_wmask),
+        .mon_st(c_mon_st), .mon_st_addr(c_mon_sta), .mon_st_data(c_mon_std), .mon_st_mask(c_mon_stm),
         .uart_tx_valid(cpu_tx_valid), .uart_tx_data(cpu_tx_data),
         .exit_valid(exit_valid), .exit_code(exit_code),
         .uart_rx_valid(cpu_rx_valid), .uart_rx_ready(cpu_rx_ready), .uart_rx_data(cpu_rx_data),

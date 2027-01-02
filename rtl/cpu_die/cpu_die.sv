@@ -66,6 +66,12 @@ module cpu_die
     output logic [NCH-1:0][CAW-1:0] mon_addr,
     output logic [NCH-1:0][511:0]   mon_wdata,
     output logic [NCH-1:0][63:0]    mon_wmask,
+    // and every store a core performs in a line it owns: it reaches the L3 only
+    // when the line is written back
+    output logic [NUM_CORES-1:0]       mon_st,
+    output logic [NUM_CORES-1:0][63:0] mon_st_addr,
+    output logic [NUM_CORES-1:0][63:0] mon_st_data,
+    output logic [NUM_CORES-1:0][7:0]  mon_st_mask,
     // UART transmit, test status
     output logic                    uart_tx_valid,
     output logic [7:0]              uart_tx_data,
@@ -175,6 +181,10 @@ module cpu_die
                 .irq_seip_i    (seip[c]),
                 .mtime_i       (mtime),
                 .core_stall_o  (core_stall[c]),
+                .st_mon_valid_o(mon_st[c]),
+                .st_mon_addr_o (mon_st_addr[c]),
+                .st_mon_wdata_o(mon_st_data[c]),
+                .st_mon_wmask_o(mon_st_mask[c]),
                 .commit_valid_o(commit_valid[c]),
                 .minstret_o    (minstret[c])
             );

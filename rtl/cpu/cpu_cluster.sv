@@ -89,6 +89,10 @@ module cpu_cluster
                 .bus_upg_o     (),
                 .bus_keep_o    (),
                 .bus_wline_o   (),
+                .st_mon_valid_o(),
+                .st_mon_addr_o (),
+                .st_mon_wdata_o(),
+                .st_mon_wmask_o(),
                 /* verilator lint_on PINCONNECTEMPTY */
                 .bus_took_i    (1'b0),
                 .bus_rgnt_i    (1'b0),

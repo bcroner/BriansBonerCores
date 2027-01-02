@@ -10,7 +10,7 @@
 // Each ELF runs on a fresh die: the image is placed in the HBM model, reset is
 // released, and every hart starts in the boot ROM and jumps to 0x8000_0000.
 // A run ends when the program writes the test-status device (pass/fail) or
-// riscv-tests' tohost word; writes are watched on the die's write monitor
+// riscv-tests' tohost word; writes are watched on the die's write monitors
 // (where they enter the L3), since a write-back L3 may never send them to HBM.
 //
 // HBM model: one per pseudo-channel port. Each takes one request per cycle
@@ -202,6 +202,20 @@ static Result run(const std::string& elf, uint64_t lat, uint64_t max_cycles, boo
                 const unsigned off = unsigned(tohost & 63);
                 if (!get_bit(top->mon_wmask, unsigned(c) * 64 + off)) continue;
                 const uint32_t v = uint32_t(get_field(top->mon_wdata, unsigned(c) * 512 + 8 * off, 32));
+                if (v) {
+                    r.pass = v == 1;
+                    if (!r.pass) r.why = "tohost reports failure in test " + std::to_string(v >> 1);
+                    r.cycles = cycle;
+                    return r;
+                }
+            }
+        // and stores that a core performs in a line it owns
+        if (tohost)
+            for (int c = 0; c < TB_CORES; ++c) {
+                if (!get_bit(top->mon_st, unsigned(c))) continue;
+                if (get_field(top->mon_st_addr, unsigned(c) * 64, 64) != (tohost & ~7ull)) continue;
+                if (!get_bit(top->mon_st_mask, unsigned(c) * 8 + unsigned(tohost & 7))) continue;
+                const uint32_t v = uint32_t(get_field(top->mon_st_data, unsigned(c) * 64 + 8 * unsigned(tohost & 7), 32));
                 if (v) {
                     r.pass = v == 1;
                     if (!r.pass) r.why = "tohost reports failure in test " + std::to_string(v >> 1);

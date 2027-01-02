@@ -70,6 +70,11 @@ module riscv_soc_tile
     input  logic [63:0]             mtime_i,
     // Telemetry
     output logic                    core_stall_o,
+    // a store as it is performed in this tile's own caches (with a directory)
+    output logic                    st_mon_valid_o,
+    output logic [63:0]             st_mon_addr_o,
+    output logic [63:0]             st_mon_wdata_o,
+    output logic [7:0]              st_mon_wmask_o,
     output logic [DECODE_WIDTH-1:0] commit_valid_o,
     output logic [63:0]             minstret_o
 );
@@ -317,6 +322,11 @@ module riscv_soc_tile
         wire unused_l2 = &{1'b0, o_req, o_addr, bus_took_i, bus_rgnt_i, rcl_valid_i, e_req, e_addr, bus_acc_i, rsp_valid_i, rsp_id_i, rsp_line_i};
     end
     endgenerate
+
+    assign st_mon_valid_o = DIR && sn_valid[0];
+    assign st_mon_addr_o  = sn_addr[0];
+    assign st_mon_wdata_o = sn_wdata[0];
+    assign st_mon_wmask_o = sn_wmask[0];
 
     // Telemetry only
     wire unused_ok = &{1'b0, recover_pc};
